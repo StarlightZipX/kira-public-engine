@@ -6,8 +6,10 @@
 - กรอง Prompt Injection / ข้อมูลลับ / Anti-Poisoning แยก Trust Level (`boss`, `web_verified`, `world_pulse`, `user_note`) อย่างรัดกุม
 """
 
+import gc
 import hashlib
 import json
+import math
 import os
 import re
 import time
@@ -26,7 +28,8 @@ living_knowledge_router = APIRouter(
     tags=["Kira Continuous Living Knowledge Engine"],
 )
 
-_MAX_AUTO_GLOBAL_ENTRIES = 800
+_MAX_AUTO_GLOBAL_ENTRIES = 200
+_LK_VECTOR_DIM = 128
 _SYNC_IN_PROGRESS = False
 
 _THAI_DAYS = ("จันทร์", "อังคาร", "พุธ", "พฤหัสบดี", "ศุกร์", "เสาร์", "อาทิตย์")
@@ -114,13 +117,30 @@ def init_living_knowledge_tables() -> None:
     execute_query("""CREATE INDEX IF NOT EXISTS idx_lk_updated ON living_knowledge_entries (updated_at)""")
 
 
+def _fold_vector(vec: List[float], dim: int = _LK_VECTOR_DIM) -> List[float]:
+    """Fold a dense vector down to compact `dim` dimensions and round to 3 decimals to save RAM/DB space."""
+    if not vec:
+        return []
+    folded = [0.0] * dim
+    for idx, val in enumerate(vec):
+        if val:
+            folded[idx % dim] += float(val)
+    norm = math.sqrt(sum(v * v for v in folded))
+    if norm > 0:
+        return [round(v / norm, 3) for v in folded]
+    return [0.0] * dim
+
+
 def _compute_entry_vectors(title: str, summary: str, category: str, source_name: str):
     from rag_vault import compute_semantic_vector, tokenize_multilingual
 
     combined = f"{title} {category} {source_name} {summary}".strip()
     toks = tokenize_multilingual(combined)
-    vec = compute_semantic_vector(combined, token_counts=toks)
-    return json.dumps(dict(toks), ensure_ascii=False), json.dumps(vec)
+    # Keep top-60 tokens to prevent JSON bloat
+    top_toks = dict(sorted(toks.items(), key=lambda kv: kv[1], reverse=True)[:60])
+    vec_full = compute_semantic_vector(combined, token_counts=toks)
+    vec_compact = _fold_vector(vec_full, _LK_VECTOR_DIM)
+    return json.dumps(top_toks, ensure_ascii=False), json.dumps(vec_compact)
 
 
 def _prune_excess_auto_entries() -> None:
@@ -501,6 +521,10 @@ def sync_public_world_knowledge_pulse(limit_per_feed: int = 5) -> Dict[str, Any]
             if res:
                 ingested += 1
 
+        # Always prune excess auto global entries (e.g., compacting legacy 800 rows down to <= 200)
+        _prune_excess_auto_entries()
+        gc.collect()
+
         # Record sync timestamp in system_settings cleanly (SQLite & Postgres portable)
         try:
             execute_query = _get_db()
@@ -620,7 +644,7 @@ def search_living_knowledge(
                        trust_level, confidence, token_json, embedding_json, updated_at
                 FROM living_knowledge_entries
                 WHERE scope IN ({placeholders})
-                ORDER BY updated_at DESC LIMIT 300""",
+                ORDER BY updated_at DESC LIMIT 120""",
             tuple(allowed_scopes),
             fetch="all",
         )
@@ -637,7 +661,8 @@ def search_living_knowledge(
         )
 
         q_toks = tokenize_multilingual(clean_query)
-        q_vec = compute_semantic_vector(clean_query, token_counts=q_toks)
+        q_vec_1024 = compute_semantic_vector(clean_query, token_counts=q_toks)
+        q_vec_128 = _fold_vector(q_vec_1024, _LK_VECTOR_DIM)
         q_keys = set(q_toks.keys())
 
         scored = []
@@ -649,7 +674,8 @@ def search_living_knowledge(
             except Exception:
                 r_vec, r_toks = [], {}
 
-            cos = cosine_similarity_l2(q_vec, r_vec)
+            target_q_vec = q_vec_128 if len(r_vec) == _LK_VECTOR_DIM else q_vec_1024
+            cos = cosine_similarity_l2(target_q_vec, r_vec)
             overlap = 0.0
             if q_keys and r_toks:
                 matched = sum(min(q_toks[k], r_toks.get(k, 0)) for k in q_keys if k in r_toks)

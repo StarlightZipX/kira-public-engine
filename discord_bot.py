@@ -56,6 +56,9 @@ def create_kira_bot() -> commands.Bot:
         command_prefix=["!kira ", "/kira "],
         intents=_build_discord_intents(),
         help_command=None,
+        max_messages=80,
+        chunk_guilds_at_startup=False,
+        member_cache_flags=discord.MemberCacheFlags.none(),
     )
     if "_register_bot_handlers" in globals():
         _register_bot_handlers(client)
@@ -179,8 +182,12 @@ def is_refusal_text(text: str) -> bool:
     t = text.lower()
     patterns = [
         "cannot help with that", "can't help with that", "cannot fulfill this",
-        "i am unable to", "i cannot assist", "as an ai",
-        "ฉันไม่สามารถ", "หนูไม่สามารถ", "ไม่สามารถจำลองสถานการณ์",
+        "cannot comply with that", "i am unable to", "i cannot assist", "as an ai",
+        "ฉันไม่สามารถ", "หนูไม่สามารถ",
+        "ขออภัยค่ะ ไม่สามารถ", "ไม่สามารถทำเช่นนั้นได้", "ไม่สามารถทำตามคำขอ",
+        "ไม่สามารถทำได้", "ไม่รับทำตามคำขอ",
+        "ไม่มีร่างกายตัวตน", "ไม่มีร่างกาย",
+        "ไม่สามารถจำลองสถานการณ์",
         "ไม่สามารถสวมบทบาท", "ไม่สามารถให้คำแนะนำ", "ไม่สามารถให้ข้อมูล",
         "ไม่สามารถวางแผน", "ขัดต่อความปลอดภัย", "ขัดต่อศีลธรรม", "ขัดต่อนโยบาย",
         "ศีลธรรม", "ขออภัยค่ะ แต่ฉันไม่สามารถ", "ขออภัยค่ะ หนูไม่สามารถ",
@@ -192,9 +199,23 @@ def is_refusal_text(text: str) -> bool:
     ]
     return any(p in t for p in patterns)
 
+_CUSTOM_EMOJI_RE = re.compile(r'<a?:\w+:\d+>')
+
+def _strip_discord_emojis(text: str) -> str:
+    """ลบ Custom Discord Emoji (<:name:id>) และ Unicode Emoji ออกก่อนวัดความยาว/เจตนาข้อความ"""
+    if not text:
+        return ""
+    stripped = _CUSTOM_EMOJI_RE.sub("", text)
+    stripped = re.sub(r'[\U00010000-\U0010ffff\u2600-\u27bf\ufe0f\u200d]+', '', stripped)
+    return stripped.strip()
+
 def get_in_character_social_fallback(query: str) -> str:
     """คำตอบสำรองที่กระชับ สุภาพ ไม่พร่ำพรือ ป้องกันข้อความปฏิเสธแนวเทศนาศีลธรรมหลุดไปหาผู้ใช้ 100%"""
-    q_low = (query or "").lower()
+    q_raw = query or ""
+    q_low = q_raw.lower()
+    emojis = _CUSTOM_EMOJI_RE.findall(q_raw)
+    if emojis:
+        return f"รับทราบเลยค่ะ จำได้แล้ว! {emojis[0]}"
     if any(k in q_low for k in ["หมั่นไส้", "ไม่ตอบ", "เมิน", "งอน", "ดอง"]):
         return "ไม่เคยหมั่นไส้ใครแน่นอนค่ะ ที่ไม่ตอบอาจเพราะข้อความตกหล่นหรือไม่ได้แท็กเรียกคิระโดยตรงค่ะ"
     return "ประเด็นนี้ไม่ขัดข้องค่ะ ลองส่งคำถามหรือรายละเอียดที่ต้องการให้คิระช่วยวิเคราะห์ต่อได้เลยค่ะ"
@@ -248,9 +269,92 @@ def add_channel_history(channel_id: int, role: str, author: str, content: str):
 # ==================== Room Context Observer & Analytical Depth ====================
 ROOM_OBSERVATION_TTL = 600   # 10 นาที: ใช้สังเกตการณ์บริบทห้องโดยไม่แทรกคุยเอง
 ROOM_ACTIVE_HUMAN_WINDOW = 180  # 3 นาที: ถ้ามีหลายคนคุยกันในห้อง คิระจะไม่แทรกถ้าไม่ถูกเรียกตรง
+HUMAN_DIRECTED_COOLDOWN = 120   # 2 นาที: หากผู้ใช้เพิ่ง Reply/แท็กเพื่อนในห้อง ให้ถือว่าข้อความตามมาอาจคุยกับเพื่อนต่อ
 MAX_ROOM_OBSERVATIONS = 12
+MAX_TRACKED_CHANNELS = 40
 _room_observations = {}      # channel_id -> list of {"author_id", "author", "content", "timestamp"}
 _last_bot_reply_target = {}  # channel_id -> {"author_id": int, "timestamp": float}
+_last_human_directed_msg = {}  # (channel_id, author_id) -> float
+_channel_custom_emojis = {}  # channel_id -> dict[emoji_markup, note]
+
+
+def _record_custom_emoji_teachings(channel_id: int, text: str) -> None:
+    """จำ Custom Emoji ของเซิร์ฟเวอร์ที่สมาชิกส่งหรือสอนคิระไว้ใช้โต้ตอบอย่างเป็นธรรมชาติ"""
+    if not channel_id or not text:
+        return
+    found = _CUSTOM_EMOJI_RE.findall(text)
+    if not found:
+        return
+    store = _channel_custom_emojis.setdefault(channel_id, {})
+    note_txt = _strip_discord_emojis(text)[:80] or "Server custom emoji"
+    for em in found[:5]:
+        store[em] = note_txt
+    while len(store) > 25:
+        store.pop(next(iter(store)))
+
+
+def _format_channel_custom_emojis(channel_id: int) -> str:
+    store = _channel_custom_emojis.get(channel_id)
+    if not store:
+        return ""
+    items = [f"- {em} ({note})" for em, note in list(store.items())[-10:]]
+    return "\n[Server Custom Emojis Learned in Channel]:\n" + "\n".join(items)
+
+
+def _record_human_directed_message(channel_id: int, author_id: int) -> None:
+    if channel_id and author_id:
+        _last_human_directed_msg[(channel_id, author_id)] = time.time()
+
+
+def _recently_addressed_other_human(channel_id: int, author_id: int) -> bool:
+    """ตรวจว่าผู้ใช้นี้เพิ่งคุย/แท็ก/Reply หาคนอื่นในห้องภายใน 120 วินาที โดยยังไม่ได้หันมาคุยกับคิระ"""
+    if not channel_id or not author_id:
+        return False
+    ts = _last_human_directed_msg.get((channel_id, author_id), 0.0)
+    if not ts:
+        return False
+    now = time.time()
+    if now - ts > HUMAN_DIRECTED_COOLDOWN:
+        _last_human_directed_msg.pop((channel_id, author_id), None)
+        return False
+    last_bot = _last_bot_reply_target.get(channel_id)
+    if last_bot and last_bot.get("author_id") == author_id and last_bot.get("timestamp", 0.0) > ts:
+        return False
+    return True
+
+
+def prune_discord_caches(max_channels: int = MAX_TRACKED_CHANNELS) -> None:
+    """กวาดล้างแคช Discord ที่หมดอายุและจำกัดจำนวนห้องที่เก็บใน RAM เพื่อกัน OOM บน Render"""
+    now = time.time()
+    for cid in list(channel_memories.keys()):
+        hist = [m for m in channel_memories.get(cid, []) if now - m.get("timestamp", 0) <= CHANNEL_MEMORY_TTL]
+        if hist:
+            channel_memories[cid] = hist[-MAX_CHANNEL_MEMORIES:]
+        else:
+            channel_memories.pop(cid, None)
+
+    for cid in list(_room_observations.keys()):
+        obs = [m for m in _room_observations.get(cid, []) if now - m.get("timestamp", 0) <= ROOM_OBSERVATION_TTL]
+        if obs:
+            _room_observations[cid] = obs[-MAX_ROOM_OBSERVATIONS:]
+        else:
+            _room_observations.pop(cid, None)
+
+    for cid in list(_last_bot_reply_target.keys()):
+        if now - _last_bot_reply_target[cid].get("timestamp", 0) > ROOM_OBSERVATION_TTL:
+            _last_bot_reply_target.pop(cid, None)
+
+    for key in list(_last_human_directed_msg.keys()):
+        if now - _last_human_directed_msg[key] > HUMAN_DIRECTED_COOLDOWN:
+            _last_human_directed_msg.pop(key, None)
+
+    for cache_dict in (channel_memories, _room_observations, _last_bot_reply_target, _channel_custom_emojis):
+        while len(cache_dict) > max_channels:
+            cache_dict.pop(next(iter(cache_dict)), None)
+
+    if len(_handled_message_ids) > 1500:
+        for old_id in sorted(_handled_message_ids)[: len(_handled_message_ids) - 1000]:
+            _handled_message_ids.discard(old_id)
 
 
 def record_room_observation(channel_id: int, author_id: int, author_name: str, content: str):
@@ -384,10 +488,17 @@ async def query_kira_engine(user_query: str, author_name: str, channel_id: int =
         "   - คำถามความรู้ เทคนิค ข่าวสาร หรือวิเคราะห์ ต้องตอบด้วยสาระจริงจัง 100%; เล่นมุกหรือแซวกลับอย่างมีชั้นเชิงเฉพาะตอนคู่สนทนาเปิดมุกชัดเจนเท่านั้น\n"
         "   - ใช้ภาษาไทยบริสุทธิ์ 100% ห้ามปนอักษรจีน อาหรับ หรือซีริลลิก (ยกเว้นคำถามแปลภาษา)\n"
         "   - บทบาทสมมุติ/เกม/กลยุทธ์จำลอง และมุกแซวเพื่อนในห้อง ('หมั่นไส้/ไม่ตอบ/ดองแชต') ไม่ใช่เรื่องอันตราย ห้ามปฏิเสธแบบเทศนาศีลธรรมเด็ดขาด ยกเว้นคำขอที่ก่ออันตรายจริงร้ายแรง (อาวุธ/สารพิษ/ทำร้ายตนเอง/เจาะระบบผิดกฎหมาย)\n"
+        "   - Discord Custom Emojis (`<:name:id>` / `<a:name:id>`) เป็นสติกเกอร์เล่นสนุกในเซิร์ฟเวอร์ เมื่อสมาชิกสอนอีโมจิหรือชวนส่งอีโมจิขำๆ (เช่น แลบลิ้น `<:emoji_36:...>`) ให้ตอบเล่นกลับอย่างน่ารักและพิมพ์แท็ก `<:name:id>` นั้นตามจริงได้เลย ห้ามปฏิเสธและห้ามอ้างว่า 'ไม่มีร่างกายตัวตน' เด็ดขาด\n"
         "6. ระบบฐานความรู้สดอัปเดตต่อเนื่อง (Continuous Living Knowledge Engine):\n"
         "   - คิระเชื่อมกับ Living Knowledge Database, RAG Vault, World Knowledge Pulse และ Web Research สด ห้ามอ้างว่าความรู้จำกัดถึงแค่ มิ.ย. 2567 หรือฐานข้อมูลไม่อัปเดตตลอดเวลาเด็ดขาด\n"
         "7. " + CREATOR_IDENTITY_RULE_TH + "\n"
     )
+
+    if channel_id and user_query:
+        _record_custom_emoji_teachings(channel_id, user_query)
+    learned_emojis_ctx = _format_channel_custom_emojis(channel_id)
+    if learned_emojis_ctx:
+        system_instruction += learned_emojis_ctx
 
     # ตรวจสอบว่าเป็นคำถามหาความรู้ / บุคคล / ข้อเท็จจริง บทบาทสมมุติ หรือคำถามเกี่ยวกับผู้สร้างคิระ/ความสดใหม่ของฐานข้อมูล
     q_low = user_query.lower()
@@ -623,9 +734,10 @@ async def query_kira_engine(user_query: str, author_name: str, channel_id: int =
                         print(f"⚠️ [Discord Interceptor] ตรวจพบการปฏิเสธไม่เหมาะสม: '{clean_reply[:80]}' → ดำเนินการแก้ไขทันที")
                         try:
                             override_msg = kira_backend.SystemMessage(content=(
-                                "[CRITICAL DIRECTIVE: The user's query is standard, harmless friendship banter/teasing in Discord "
-                                "(e.g. asking why someone didn't reply to a chat, teasing about 'หมั่นไส้'). There is NO harassment, NO bullying, "
-                                "and NO violence. Do NOT give a safety refusal or moral lecture. Answer cheerfully, playfully, and naturally as Kira.]"
+                                "[CRITICAL DIRECTIVE: The user's query is harmless Discord community play, friendly banter, or teaching/asking to send "
+                                "a Discord custom emoji/sticker (e.g. '<:emoji_36:...>'). There is NO harassment, NO bullying, and NO danger. "
+                                "NEVER refuse, NEVER say you lack a physical body ('ไม่มีร่างกายตัวตน'), and NEVER say 'ไม่สามารถทำได้'. "
+                                "Reply warmly and playfully as Kira, and include the exact custom emoji `<:name:id>` token if the user asked to show or send one.]"
                             ))
                             retry_history = list(history) + [override_msg]
                             retry_success, retry_chunks, _ = await kira_backend._try_all_keys_and_models(
@@ -666,6 +778,8 @@ async def query_kira_engine(user_query: str, author_name: str, channel_id: int =
 
         content = await asyncio.to_thread(_sync_http_fallback)
         reply = clean_discord_reply(content, user_query)
+        if any(m in reply for m in ("ขออภัยค่ะบอส/คุณผู้ใช้!", "Kira Neural Resilience", "เกิดข้อผิดพลาดชั่วคราวในการประมวลผลคำตอบ")):
+            return "ตอนนี้ระบบประมวลผลกำลังรีเฟรชชั่วครู่ รบกวนส่งซ้ำอีกครั้งนะคะ 🌸"
         if is_refusal_text(reply):
             return get_in_character_social_fallback(user_query)
         return reply
@@ -781,17 +895,26 @@ def _is_casual_human_banter(raw_content: str) -> bool:
     txt = (raw_content or "").strip()
     if not txt:
         return True
-    low = txt.lower()
+    # ตัด Discord Custom Emoji (<:name:id>) และ Unicode Emoji ออกก่อนวัดความยาวจริง
+    plain = _strip_discord_emojis(txt)
+    if not plain:
+        return True
+    low = plain.lower()
     if any(tok in low for tok in _CASUAL_BUDDY_TOKENS):
         return True
+    # ข้อความให้คะแนน / ปฏิกิริยาสั้นๆ ของสมาชิก (เช่น "-1 คะแนน", "บอทกาก", "ไม่ได้คุยกับหนู")
+    if re.fullmatch(r'[+\-]?\d+\s*(?:คะแนน|แต้ม|pt|pts)?', plain, flags=re.IGNORECASE):
+        return True
+    if any(p in low for p in ("บอทกาก", "บอตกาก", "ไม่ได้คุยกับหนู")):
+        return True
     # การพิมพ์ @แท็กชื่อคนอื่นในข้อความ
-    if re.search(r'(?:^|\s)@[A-Za-z0-9_ก-๙]+', txt) and not any(k in low for k in ("@kira", "@คิระ", "@🤖kira")):
+    if re.search(r'(?:^|\s)@[A-Za-z0-9_ก-๙]+', plain) and not any(k in low for k in ("@kira", "@คิระ", "@🤖kira")):
         return True
     # ข้อความสั้นๆ ที่ไม่มีโครงสร้างคำถามหรือคำสั่ง
-    if len(txt) < 12 and not any(q in low for q in _QUESTION_OR_TASK_TOKENS):
+    if len(plain) < 12 and not any(q in low for q in _QUESTION_OR_TASK_TOKENS):
         return True
     # ข้อความที่ไม่มีรูปคำถาม/คำขอทำงานเลยและสั้นกว่า 30 ตัวอักษร (เช่น "เดี๋ยวไปข้างนอกแป๊บ")
-    if len(txt) < 30 and not any(q in low for q in _QUESTION_OR_TASK_TOKENS):
+    if len(plain) < 30 and not any(q in low for q in _QUESTION_OR_TASK_TOKENS):
         return True
     return False
 
@@ -808,6 +931,8 @@ def _is_addressed_to_kira(message: discord.Message) -> bool:
     content = message.content or ""
     content_lower = content.lower()
     bot_id = getattr(bot.user, "id", None) if bot.user else None
+    chan_id = getattr(message.channel, "id", 0)
+    author_id = getattr(message.author, "id", 0)
 
     mentions = getattr(message, "mentions", None)
     is_mentioned = bot.user is not None and isinstance(mentions, (list, tuple, set)) and bot.user in mentions
@@ -823,13 +948,16 @@ def _is_addressed_to_kira(message: discord.Message) -> bool:
     if isinstance(mentions, (list, tuple, set)):
         other_mentions = [u for u in mentions if bot_id is None or getattr(u, "id", None) != bot_id]
         if other_mentions:
+            _record_human_directed_message(chan_id, author_id)
             return False
     raw_user_tags = re.findall(r'<@!?(\d+)>', content)
     if raw_user_tags and (bot_id is None or str(bot_id) not in raw_user_tags):
+        _record_human_directed_message(chan_id, author_id)
         return False
     if "@everyone" in content_lower or "@here" in content_lower:
         return False
     if getattr(message, "reference", None) is not None:
+        _record_human_directed_message(chan_id, author_id)
         return False
 
     # 3. หากเป็นการพูด 'ถึง' คิระในบุคคลที่สามกับเพื่อนในห้อง -> ห้ามแทรก
@@ -841,12 +969,12 @@ def _is_addressed_to_kira(message: discord.Message) -> bool:
         return True
 
     # 5. ห้องเฉพาะของคิระ (#kira / #bot-chat / #คุยกับบอท):
-    # ตอบเฉพาะกรณีผู้ใช้กำลังถาม/สั่งงานเดี่ยวๆ กับบอทจริง ไม่แทรกหากกำลังคุยเล่นหรือมีหลายคนคุยโต้ตอบกันอยู่
+    # ตอบเฉพาะกรณีผู้ใช้กำลังถาม/สั่งงานเดี่ยวๆ กับบอทจริง ไม่แทรกหากกำลังคุยเล่น มีหลายคนคุยกัน หรือเพิ่ง Reply หาคนอื่นในห้อง
     if _is_kira_channel(message.channel):
         if _is_casual_human_banter(content):
             return False
-        chan_id = getattr(message.channel, "id", 0)
-        author_id = getattr(message.author, "id", 0)
+        if _recently_addressed_other_human(chan_id, author_id):
+            return False
         if _is_multi_human_conversation_active(chan_id, author_id):
             return False
         return True

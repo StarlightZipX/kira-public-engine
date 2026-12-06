@@ -5,7 +5,19 @@
 - **Production Endpoint:** `https://kira-public-engine.onrender.com` (Auto-Deploy ผ่าน `origin/main`)
 - **กำหนดการ v3.0:** เตรียมปล่อย **Kira v3.0** ช่วง **ปีใหม่** ตามกำหนดการของบอส (คงสาย `v2.9.8` ไว้ในระหว่างนี้)
 
-## ✅ งานระดับจุลภาคที่เพิ่งทำเสร็จสมบูรณ์ (Discord Intelligence, Anti-Chatter & Anti-Interruption in v2.9.8)
+## ✅ งานระดับจุลภาคที่เพิ่งทำเสร็จสมบูรณ์ (Render OOM Memory Leak Hardening + Discord Live Chat Fixes in v2.9.8)
+6. **แก้ปัญหา Render 512 MB OOM Alert (`app.py`, `living_knowledge.py`, `rag_vault.py`, `discord_bot.py`, `requirements.txt`, `test_memory_hygiene_suite.py`):**
+   - **ถอด LangChain Bloat (~183.3 MB RAM saved):** ลบ `from langchain_groq import ChatGroq`, `langchain_core`, `langchain_community`, `langchain_text_splitters` ออกจาก `app.py` และ `requirements.txt` เปลี่ยนเป็น lightweight `_BaseMessage` (`__slots__`) และใช้ `duckduckgo_search.DDGS` โดยตรง — ลด RSS หลังโหลด `app+discord_bot` จาก **293.2 MB → 109.9 MB (-183.3 MB / -62.5%)**
+   - **ป้องกัน Session & Base64 Memory Leak:** เปลี่ยน `user_sessions` เป็น LRU `OrderedDict` (`MAX_USER_SESSIONS = 35`, `MAX_SESSION_MESSAGES = 24`), ไม่เก็บ `data:image/...;base64` ลงใน session RAM หลังจบเทิร์น, จำกัด log hydration จาก DB ไว้ `LIMIT 36`, และลด query `/admin_boss` (`LIMIT 150`) + `/api/admin/subscription/orders` (`LIMIT 40`)
+   - **ย่อเวกเตอร์ & จำกัด Query ฐานความรู้:** ปรับ `living_knowledge.py` ลด `_MAX_AUTO_GLOBAL_ENTRIES` จาก `800 → 200`, พับเวกเตอร์รุ่นใหม่เป็น 128D พร้อมรองรับ 1024D เก่าได้ 100%, ลด `search_living_knowledge` เป็น `LIMIT 120`, และจำกัด `rag_vault.py` query ที่ `LIMIT 160`
+   - **Auto Memory Hygiene & Health Telemetry:** เพิ่ม `_run_memory_hygiene_sweep()` + `_run_memory_hygiene_loop()` ทุก 10 นาที (`gc.collect()` + Linux `malloc_trim(0)` + กวาดล้าง dict หมดอายุ) พร้อมแสดง `memory_rss_mb` และ `active_sessions` ใน `GET /api/health`
+7. **แก้ปัญหาจริงจากการไล่อ่านแชต Discord `#🤖﹕𓊈คุยกับบอต𓊉` (`1551267922880635072`) (`discord_bot.py`, `test_discord_intelligence_suite.py`):**
+   - **Custom Emoji Play & Refusal Loop (`<:emoji_36:1578875668916215868>`):** ขยาย `is_refusal_text()` จับ `"ขออภัยค่ะ ไม่สามารถ"`, `"ไม่สามารถทำเช่นนั้นได้"`, `"ไม่สามารถทำตามคำขอ"`, `"ไม่สามารถทำได้"`, `"ไม่มีร่างกายตัวตน"`, เพิ่ม `_channel_custom_emojis` ให้คิระจำและเล่นอีโมจิของเซิร์ฟเวอร์ได้อย่างเป็นธรรมชาติ ไม่ติดลูปปฏิเสธหรือเก็บ refusal เข้า `channel_memories`, และกัน Web fallback error banner หลุดเข้า Discord
+   - **Bare Custom Emoji & Score Reaction Anti-Interruption:** ตัดแท็ก `<a?:\w+:\d+>` ออกใน `_strip_discord_emojis()` ก่อนวัดความยาวใน `_is_casual_human_banter()` ไม่ให้อีโมจิเปล่า (`<:emoji_33:1533770768826241024>`) หรือ `-1 คะแนน` โดนแทรก
+   - **Post-Human-Reply Cooldown:** เพิ่ม `_last_human_directed_msg` (120 วินาที) กรณีสมาชิก Reply หาคนอื่นแล้วพิมพ์ต่อทันที (เช่น กรณี `Aimee` → `iamyourlike` → `"เดี๋ยวกลายเป็น skynet จะทำยังไง"`) คิระจะไม่แทรก
+   - **Lean Discord.py Caching:** กำหนด `max_messages=80`, `chunk_guilds_at_startup=False`, `member_cache_flags=discord.MemberCacheFlags.none()` และ `prune_discord_caches(max_channels=40)`
+
+## ✅ งานก่อนหน้าในสาย v2.9.8 (Discord Intelligence)
 5. **Discord Bot Social Awareness, Zero-Chatter & 2-Stage Critical Peer Review (`discord_bot.py`, `living_knowledge.py`, `test_discord_intelligence_suite.py`):**
    - **แก้ปัญหาคิระแทรกคนคุยกัน (`_is_addressed_to_kira` & `_room_observations`):** ไม่แทรกข้อความที่ `@mention` คนอื่น, กด Reply หาคนอื่น, พูดถึงคิระในบุคคลที่สาม (`"คิระมัน..."`, `"คุยกับคิระอยู่"`), ข้อความคุยเล่นระหว่างเพื่อน, หรือห้องที่หลายคนกำลังคุยโต้ตอบกันอยู่ แม้ในห้อง `#kira` / `#คุยกับบอท` พร้อมเก็บ `_room_observations` แบบเงียบ 10 นาทีเพื่อให้เข้าใจบริบทห้องเมื่อถูกแท็กเรียกจริง
    - **ลดความพร่ำพรือ (`Anti-Chatter Filter`):** ปรับ System Prompt ฝั่ง Discord ให้ตอบตรงประเด็นตั้งแต่ประโยคแรก ไม่มีคำเกริ่นน้ำ/คำปิด Call-Center, เพิ่ม regex กรอง opener/closer AI Slop ใน `clean_discord_reply`, และเพิ่ม `concise_telemetry=True` ใน `living_knowledge.build_living_knowledge_context`

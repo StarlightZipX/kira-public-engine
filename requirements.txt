@@ -2,10 +2,6 @@ fastapi
 uvicorn
 pydantic
 jinja2
-langchain
-langchain-groq
-langchain-community
-langchain-text-splitters
 python-multipart
 pypdf
 PyPDF2

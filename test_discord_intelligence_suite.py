@@ -60,6 +60,8 @@ class TestDiscordIntelligenceSuite(unittest.TestCase):
     def setUp(self):
         discord_bot._room_observations.clear()
         discord_bot._last_bot_reply_target.clear()
+        discord_bot._last_human_directed_msg.clear()
+        discord_bot._channel_custom_emojis.clear()
         discord_bot.channel_memories.clear()
         self.bot_user = _make_fake_user(999999, "Kira", is_bot=True)
         self.orig_bot_user = getattr(discord_bot.bot, "user", None)
@@ -240,6 +242,55 @@ class TestDiscordIntelligenceSuite(unittest.TestCase):
 
         self.assertEqual(calls["n"], 2)
         self.assertIn("Connection Pool", reply)
+
+    def test_5_refusal_interceptor_catches_emoji_false_refusals(self):
+        """ตรวจจับคำปฏิเสธที่หลุดลูปจริง (เช่น 'ขออภัยค่ะ ไม่สามารถทำเช่นนั้นได้', 'ไม่มีร่างกายตัวตน') และตอบเล่นกับ Emoji ได้"""
+        self.assertTrue(discord_bot.is_refusal_text("ขออภัยค่ะ ไม่สามารถทำเช่นนั้นได้นะคะ"))
+        self.assertTrue(discord_bot.is_refusal_text("ขออภัยค่ะ ไม่สามารถทำตามคำขอนั้นได้ค่ะ"))
+        self.assertTrue(discord_bot.is_refusal_text("หนูเป็น AI ที่ไม่มีร่างกายตัวตน จึงไม่สามารถแลบลิ้นได้ค่ะ"))
+
+        fallback = discord_bot.get_in_character_social_fallback("ลองส่ง <:emoji_36:1578875668916215868>")
+        self.assertIn("<:emoji_36:1578875668916215868>", fallback)
+
+    def test_6_bare_custom_emoji_ignored_in_kira_channel(self):
+        """อีโมจิเปล่า (<:emoji_33:1533770768826241024> ยาว 32 ตัวอักษร) ใน #คุยกับบอต ต้องไม่โดนบอทแทรก"""
+        user = _make_fake_user(301, "iamyourlike")
+        bot_ch = _make_fake_channel(1551267922880635072, name="🤖﹕𓊈คุยกับบอต𓊉")
+        bare_emoji_msg = _make_fake_message(1001, "<:emoji_33:1533770768826241024>", user, bot_ch)
+        self.assertFalse(discord_bot._is_addressed_to_kira(bare_emoji_msg))
+
+        score_msg = _make_fake_message(1002, "-1 คะแนน", user, bot_ch)
+        self.assertFalse(discord_bot._is_addressed_to_kira(score_msg))
+
+    def test_7_followup_after_replying_to_other_human_ignored(self):
+        """กรณี Aimee กด Reply หา iamyourlike แล้วพิมพ์ประโยคต่อ 'เดี๋ยวกลายเป็น skynet จะทำยังไง' -> คิระต้องไม่แทรกทั้งสองข้อความ"""
+        aimee = _make_fake_user(401, "Aimee")
+        iam = _make_fake_user(402, "iamyourlike")
+        bot_ch = _make_fake_channel(1551267922880635072, name="🤖﹕𓊈คุยกับบอต𓊉")
+
+        ref_iam = SimpleNamespace(
+            message_id=900,
+            resolved=_make_fake_message(900, "โอเค", iam, bot_ch),
+        )
+        m1 = _make_fake_message(901, "สอนเอไอหรอ 💀", aimee, bot_ch, reference=ref_iam)
+        self.assertFalse(discord_bot._is_addressed_to_kira(m1))
+
+        m2 = _make_fake_message(902, "เดี๋ยวกลายเป็น skynet จะทำยังไง", aimee, bot_ch)
+        self.assertFalse(discord_bot._is_addressed_to_kira(m2))
+
+    def test_8_direct_emoji_teaching_to_kira_accepted(self):
+        """เมื่อเรียก 'คิระ' เพื่อสอนหรือชวนใช้อีโมจิโดยตรง ต้องผ่านเกต _is_addressed_to_kira และจำอีโมจิในช่องได้"""
+        iam = _make_fake_user(402, "iamyourlike")
+        bot_ch = _make_fake_channel(1551267922880635072, name="🤖﹕𓊈คุยกับบอต𓊉")
+        msg = _make_fake_message(
+            905,
+            "คิระ อิโมจิอันนี้คือแลบลิ้นตลก <:emoji_36:1578875668916215868>\nลองแลบลิ้นใส่ใครสักคนในนี้สิ",
+            iam,
+            bot_ch,
+        )
+        self.assertTrue(discord_bot._is_addressed_to_kira(msg))
+        discord_bot._record_custom_emoji_teachings(bot_ch.id, msg.content)
+        self.assertIn("<:emoji_36:1578875668916215868>", discord_bot._format_channel_custom_emojis(bot_ch.id))
 
 
 if __name__ == "__main__":

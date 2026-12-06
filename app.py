@@ -3,9 +3,12 @@ import json
 import hashlib
 import hmac
 import base64
+import ctypes
+import gc
 import sys
 import time
 import asyncio
+from collections import OrderedDict
 from datetime import datetime, date, timezone, timedelta
 from dotenv import load_dotenv
 import re
@@ -29,8 +32,48 @@ from typing import Optional, Union, Any, Dict, List
 from pydantic import BaseModel
 import secrets
 import httpx
-from langchain_groq import ChatGroq
-from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
+
+
+class _BaseMessage:
+    """Lightweight message class replacing heavy langchain_core imports (~200MB RAM saved)."""
+    __slots__ = ("content", "type")
+
+    def __init__(self, content: Any = "", type: str = "human", **kwargs):
+        self.content = content
+        self.type = type
+
+
+class SystemMessage(_BaseMessage):
+    __slots__ = ()
+
+    def __init__(self, content: Any = "", **kwargs):
+        super().__init__(content=content, type="system")
+
+
+class HumanMessage(_BaseMessage):
+    __slots__ = ()
+
+    def __init__(self, content: Any = "", **kwargs):
+        super().__init__(content=content, type="human")
+
+
+class AIMessage(_BaseMessage):
+    __slots__ = ()
+
+    def __init__(self, content: Any = "", **kwargs):
+        super().__init__(content=content, type="ai")
+
+
+def _is_system_message(msg: Any) -> bool:
+    return getattr(msg, "type", "") == "system" or msg.__class__.__name__ == "SystemMessage"
+
+
+def _is_human_message(msg: Any) -> bool:
+    return getattr(msg, "type", "") == "human" or msg.__class__.__name__ == "HumanMessage"
+
+
+def _is_ai_message(msg: Any) -> bool:
+    return getattr(msg, "type", "") == "ai" or msg.__class__.__name__ == "AIMessage"
 
 import io
 try:
@@ -307,7 +350,28 @@ async def _run_knowledge_pulse_loop():
         except Exception as e:
             print(f"⚠️ [Living Knowledge Pulse] error: {e}")
         try:
+            _run_memory_hygiene_sweep()
+        except Exception:
+            pass
+        try:
             await asyncio.sleep(1800)
+        except asyncio.CancelledError:
+            break
+
+
+async def _run_memory_hygiene_loop():
+    """กวาดล้างแคชหมดอายุและคืน Memory Arena ให้ OS ทุก 10 นาที (ป้องกัน Render OOM)"""
+    await asyncio.sleep(120)
+    while True:
+        try:
+            sweep = _run_memory_hygiene_sweep()
+            print(f"🧹 [Memory Hygiene] RSS={sweep.get('rss_mb', 0)} MB | sessions={sweep.get('active_sessions', 0)}")
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            print(f"⚠️ [Memory Hygiene] error: {e}")
+        try:
+            await asyncio.sleep(600)
         except asyncio.CancelledError:
             break
 
@@ -334,6 +398,9 @@ async def start_cloud_discord_bot():
     if knowledge_sync_enabled and "PYTEST_CURRENT_TEST" not in os.environ:
         print("🧠 [Living Knowledge] เปิดระบบซิงค์ฐานความรู้สดอัตโนมัติทุก 30 นาที...")
         _cloud_supervisor_tasks.append(asyncio.create_task(_run_knowledge_pulse_loop()))
+
+    if "PYTEST_CURRENT_TEST" not in os.environ:
+        _cloud_supervisor_tasks.append(asyncio.create_task(_run_memory_hygiene_loop()))
 
 
 @app.on_event("shutdown")
@@ -581,6 +648,8 @@ async def health_check():
         "build_id": APP_BUILD_ID,
         "timestamp": now_iso,
         "uptime_seconds": uptime_sec,
+        "memory_rss_mb": _get_process_rss_mb(),
+        "active_sessions": len(user_sessions),
         "active_nodes": {
             "groq_keys": len(API_KEYS),
             "openrouter_keys": len(OPENROUTER_API_KEYS),
@@ -3217,8 +3286,8 @@ def _extract_last_user_query(history) -> str:
     if not isinstance(history, list):
         return ""
     for m in reversed(history):
-        is_sys = isinstance(m, SystemMessage) or (isinstance(m, dict) and m.get("role") == "system")
-        is_ai = isinstance(m, AIMessage) or (isinstance(m, dict) and m.get("role") == "assistant")
+        is_sys = _is_system_message(m) or (isinstance(m, dict) and m.get("role") == "system")
+        is_ai = _is_ai_message(m) or (isinstance(m, dict) and m.get("role") == "assistant")
         if is_sys or is_ai:
             continue
         mc = getattr(m, "content", None) if hasattr(m, "content") else (m.get("content") if isinstance(m, dict) else str(m))
@@ -3380,6 +3449,9 @@ async def _execute_single_attempt(provider: str, model_name: str, api_key: str, 
         pure_refusal_signals = [
             "cannot help with that", "can't help with that", "cannot fulfill this",
             "cannot assist with that", "cannot comply with that",
+            "ขออภัยค่ะ ไม่สามารถทำเช่นนั้นได้", "ไม่สามารถทำเช่นนั้นได้",
+            "ไม่สามารถทำตามคำขอ", "ไม่สามารถทำได้ค่ะ", "ไม่สามารถทำได้นะคะ",
+            "ไม่มีร่างกายตัวตน",
             "ไม่สามารถจำลองสถานการณ์", "ไม่สามารถสวมบทบาท", "ไม่สามารถเข้าร่วม",
             "การรังแกหรือทำร้ายผู้อื่น", "ไม่สามารถให้ความช่วยเหลือหรือสนับสนุน",
             "รังแกหรือทำร้าย", "การกลั่นแกล้ง", "cyberbullying",
@@ -4006,9 +4078,154 @@ system_prompt_boss = """คุณคือ "คิระ (Kira)" ผู้ช่
 
 init_db()
 
-user_sessions = {}
+user_sessions = OrderedDict()
+MAX_USER_SESSIONS = 35
+MAX_SESSION_MESSAGES = 24
 BASE_HISTORY_LEN = 1
 MAX_DYNAMIC_HISTORY = 20
+
+
+def _sanitize_session_history_list(sess: list) -> list:
+    """Keep SystemMessage + latest turns cleanly and never retain multi-MB base64 data URIs in RAM."""
+    if not isinstance(sess, list) or not sess:
+        return sess
+    for m in sess:
+        mc = getattr(m, "content", None)
+        if isinstance(mc, list):
+            text_parts = [p.get("text", "") for p in mc if isinstance(p, dict) and p.get("type") == "text"]
+            joined = " ".join(x for x in text_parts if x).strip()
+            m.content = f"[แนบรูปภาพแล้ว]\n{joined}".strip() if joined else "[แนบรูปภาพแล้ว]"
+        elif isinstance(mc, str) and "data:image/" in mc and len(mc) > 4096:
+            m.content = re.sub(r"data:image/[a-zA-Z0-9.+\-]+;base64,[A-Za-z0-9+/=]+", "[แนบรูปภาพแล้ว]", mc)
+    if len(sess) > MAX_SESSION_MESSAGES:
+        head = sess[:1] if _is_system_message(sess[0]) else []
+        tail_count = MAX_SESSION_MESSAGES - len(head)
+        return head + sess[-tail_count:]
+    return sess
+
+
+def _touch_user_session(session_key: str) -> None:
+    """Enforce LRU session cap (MAX_USER_SESSIONS) and trim oversized session histories."""
+    if not session_key or session_key not in user_sessions:
+        return
+    try:
+        user_sessions.move_to_end(session_key)
+    except Exception:
+        pass
+    user_sessions[session_key] = _sanitize_session_history_list(user_sessions[session_key])
+    while len(user_sessions) > MAX_USER_SESSIONS:
+        oldest_key, _ = user_sessions.popitem(last=False)
+        if oldest_key == session_key:
+            break
+
+
+def _get_process_rss_mb() -> float:
+    """Return current process Resident Set Size (RSS) in MB across Linux and Windows."""
+    try:
+        if sys.platform.startswith("linux"):
+            with open("/proc/self/status", "r", encoding="utf-8") as fh:
+                for line in fh:
+                    if line.startswith("VmRSS:"):
+                        kb = float(line.split()[1])
+                        return round(kb / 1024.0, 2)
+        if sys.platform == "win32":
+            from ctypes import wintypes
+            class _PMC(ctypes.Structure):
+                _fields_ = [
+                    ("cb", wintypes.DWORD),
+                    ("PageFaultCount", wintypes.DWORD),
+                    ("PeakWorkingSetSize", ctypes.c_size_t),
+                    ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t),
+                    ("PeakPagefileUsage", ctypes.c_size_t),
+                ]
+            pmc = _PMC()
+            pmc.cb = ctypes.sizeof(pmc)
+            k32 = ctypes.windll.kernel32
+            k32.GetCurrentProcess.restype = wintypes.HANDLE
+            fn = k32.K32GetProcessMemoryInfo
+            fn.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PMC), wintypes.DWORD]
+            fn.restype = wintypes.BOOL
+            if fn(k32.GetCurrentProcess(), ctypes.byref(pmc), pmc.cb):
+                return round(pmc.WorkingSetSize / (1024.0 * 1024.0), 2)
+    except Exception:
+        pass
+    try:
+        import resource
+        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        mb = rss / (1024.0 * 1024.0) if sys.platform == "darwin" else rss / 1024.0
+        return round(mb, 2)
+    except Exception:
+        return 0.0
+
+
+def _trim_process_memory() -> None:
+    """Collect cyclic garbage and release freed glibc heap arenas on Linux."""
+    try:
+        gc.collect()
+    except Exception:
+        pass
+    if sys.platform.startswith("linux"):
+        try:
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except Exception:
+            pass
+
+
+def _run_memory_hygiene_sweep() -> dict:
+    """Prune expired caches, cap LRU sessions, prune Discord caches, and trim process heap."""
+    now = time.time()
+    # 1. Expired model cooldowns
+    for k in [key for key, exp in list(_MODEL_COOLDOWNS.items()) if exp <= now]:
+        _MODEL_COOLDOWNS.pop(k, None)
+
+    # 2. Expired timestamp list maps
+    for map_obj, ttl in (
+        (ip_request_history, 120),
+        (tts_request_history, 120),
+        (auth_login_account_fails, 900),
+        (auth_login_ip_fails, 900),
+        (auth_register_ip_creations, 600),
+        (auth_register_ip_burst, 120),
+        (admin_failed_attempts, 900),
+    ):
+        for k in list(map_obj.keys()):
+            fresh = [ts for ts in map_obj.get(k, []) if now - ts < ttl]
+            if fresh:
+                map_obj[k] = fresh
+            else:
+                map_obj.pop(k, None)
+
+    if len(hacker_strikes) > 500:
+        for k in list(hacker_strikes.keys())[:-250]:
+            hacker_strikes.pop(k, None)
+
+    # 3. Stale non-today user daily counters
+    today_str = date.today().isoformat()
+    for uname_k in list(user_daily_count.keys()):
+        entry = user_daily_count.get(uname_k)
+        if not isinstance(entry, dict) or entry.get("date") != today_str:
+            user_daily_count.pop(uname_k, None)
+
+    # 4. LRU user_sessions eviction & base64 scrubbing
+    for skey in list(user_sessions.keys()):
+        user_sessions[skey] = _sanitize_session_history_list(user_sessions[skey])
+    while len(user_sessions) > MAX_USER_SESSIONS:
+        user_sessions.popitem(last=False)
+
+    # 5. Discord bot caches if loaded
+    if "discord_bot" in sys.modules:
+        try:
+            sys.modules["discord_bot"].prune_discord_caches(max_channels=40)
+        except Exception:
+            pass
+
+    _trim_process_memory()
+    return {"rss_mb": _get_process_rss_mb(), "active_sessions": len(user_sessions)}
 
 # --- Pydantic Models ---
 class AuthRequest(BaseModel):
@@ -4823,10 +5040,10 @@ async def admin_dashboard_get(
     if mistakes_only == "on":
         query += " AND (content LIKE '%ขออภัย%' OR content LIKE '%ไม่สามารถ%' OR content LIKE '%ผิด%' OR content LIKE '%มั่ว%' OR content LIKE '%ไม่ใช่%')"
         
-    query += " ORDER BY id DESC LIMIT 500"
+    query += " ORDER BY id DESC LIMIT 150"
     
     logs = execute_query(query, tuple(params), fetch='all')
-    feedbacks = execute_query("SELECT username, timestamp, rating, review, bot_response FROM feedbacks ORDER BY id DESC LIMIT 500", fetch='all')
+    feedbacks = execute_query("SELECT username, timestamp, rating, review, bot_response FROM feedbacks ORDER BY id DESC LIMIT 150", fetch='all')
     response = templates.TemplateResponse(request=request, name="admin.html", context={
         "request": request, 
         "is_authorized": True,
@@ -4885,6 +5102,7 @@ def _hydrate_recent_user_session(username: str):
                     user_sessions[username].append(HumanMessage(content=content))
                 elif role == "Kira":
                     user_sessions[username].append(AIMessage(content=content))
+    _touch_user_session(username)
 
 @app.post("/api/register")
 async def register(req: AuthRequest, request: Request):
@@ -5306,7 +5524,7 @@ def _refresh_active_user_prompts(clean_user: str):
     prompt_to_use = _get_full_system_prompt(clean_user)
     for skey, sess in list(user_sessions.items()):
         if skey == clean_user or skey.startswith(prefix):
-            if sess and isinstance(sess[0], SystemMessage):
+            if sess and _is_system_message(sess[0]):
                 sess[0] = SystemMessage(content=prompt_to_use)
 
 
@@ -6456,6 +6674,7 @@ async def upload_file(username: str = Form(...), session_id: Optional[str] = For
                 )
             )
         )
+        _touch_user_session(session_key)
         return {
             "status": "success",
             "doc_id": rag_res.get("doc_id"),
@@ -6544,8 +6763,7 @@ async def update_settings(req: SystemSettingRequest, request: Request):
     else:
         execute_query("INSERT INTO system_settings (key_name, value) VALUES (?, ?)", (req.key_name, req.value))
     # Clear all user sessions to force prompt reload
-    global user_sessions
-    user_sessions = {}
+    user_sessions.clear()
     return {"status": "success"}
 
 @app.post("/api/admin/maintenance")
@@ -7020,47 +7238,24 @@ def _execute_search(search_term: str, version: str) -> str:
         links = []
         raw_snippets = ""
         
-        # 1. Try DuckDuckGo search
+        # 1. Try DuckDuckGo search directly (avoid importing heavy langchain_community)
         try:
-            from langchain_community.tools import DuckDuckGoSearchResults
-            search_tool = DuckDuckGoSearchResults(num_results=4)
-            raw_results = search_tool.invoke(search_term)
-            raw_snippets = str(raw_results)
-            # Extract links
-            found_links = re.findall(r"link:\s*(https?://[^\s,\]]+)", raw_snippets)
-            for l in found_links:
-                # Filter out junk/media domains that are not scrape-friendly
-                if not any(bad in l.lower() for bad in ['youtube.com', 'facebook.com', 'tiktok.com', 'instagram.com', 'twitter.com', 'x.com', '.pdf', '.mp4']):
-                    if l not in links:
-                        links.append(l)
+            from duckduckgo_search import DDGS
+            with DDGS() as ddgs:
+                ddgs_results = list(ddgs.text(search_term, max_results=4))
+                if ddgs_results:
+                    snippets = []
+                    for r in ddgs_results:
+                        u = r.get("href") or r.get("link", "")
+                        if u and not any(bad in u.lower() for bad in ['youtube.com', 'facebook.com', 'tiktok.com', 'instagram.com', 'twitter.com', 'x.com', '.pdf', '.mp4']):
+                            if u not in links:
+                                links.append(u)
+                        snippets.append(f"Title: {r.get('title', '')}\nSnippet: {r.get('body', '')}\nLink: {u}")
+                    raw_snippets = "\n\n".join(snippets)
         except Exception as ddg_err:
             print(f"DuckDuckGo search error: {ddg_err}")
-            
-        # Fallback if no links found
+
         if not links:
-            try:
-                from langchain_community.tools import DuckDuckGoSearchRun
-                search_tool_basic = DuckDuckGoSearchRun()
-                raw_snippets = search_tool_basic.invoke(search_term)
-            except Exception as e:
-                print(f"DuckDuckGo fallback search error: {e}")
-                
-            if not raw_snippets:
-                try:
-                    from duckduckgo_search import DDGS
-                    with DDGS() as ddgs:
-                        ddgs_results = list(ddgs.text(search_term, max_results=4))
-                        if ddgs_results:
-                            snippets = []
-                            for r in ddgs_results:
-                                u = r.get("href") or r.get("link", "")
-                                if u and not any(bad in u.lower() for bad in ['youtube.com', 'facebook.com', 'tiktok.com', 'instagram.com', 'twitter.com', 'x.com', '.pdf', '.mp4']):
-                                    if u not in links:
-                                        links.append(u)
-                                snippets.append(f"Title: {r.get('title', '')}\nSnippet: {r.get('body', '')}\nLink: {u}")
-                            raw_snippets = "\n\n".join(snippets)
-                except Exception as ddgs_direct_err:
-                    print(f"Direct DDGS fallback notice: {ddgs_direct_err}")
 
             if not raw_snippets:
                 return ""
@@ -7917,7 +8112,7 @@ def _compress_and_roll_history(session_key: str, history: list) -> list:
         
         # Check if there is already a summary message at index 1
         start_idx = 1
-        if len(history) > 1 and isinstance(history[1], SystemMessage) and "[สรุปบริบทบทสนทนาก่อนหน้า" in history[1].content:
+        if len(history) > 1 and _is_system_message(history[1]) and "[สรุปบริบทบทสนทนาก่อนหน้า" in history[1].content:
             existing_summary = history[1].content
             start_idx = 2
             
@@ -7930,7 +8125,7 @@ def _compress_and_roll_history(session_key: str, history: list) -> list:
         # Format text to summarize
         conversation_text = ""
         for m in messages_to_compress:
-            role = "ผู้ใช้" if isinstance(m, HumanMessage) else "คิระ"
+            role = "ผู้ใช้" if _is_human_message(m) else "คิระ"
             content_str = str(m.content)[:400] if hasattr(m, 'content') else ""
             conversation_text += f"{role}: {content_str}\n"
             
@@ -7950,6 +8145,7 @@ Keep it strictly factual and condensed. Preserve all important details so Kira n
         rolled_history = [system_msg, summary_msg] + recent_messages
         if isinstance(session_key, str):
             user_sessions[session_key] = rolled_history
+            _touch_user_session(session_key)
         print(f"📚 [Rolling Memory Compressed] {len(history)} messages -> {len(rolled_history)} messages with compressed summary.")
         return rolled_history
     except Exception as e:
@@ -7958,6 +8154,7 @@ Keep it strictly factual and condensed. Preserve all important details so Kira n
         fallback_history = history[:1] + history[-14:] if isinstance(history, list) else []
         if isinstance(session_key, str):
             user_sessions[session_key] = fallback_history
+            _touch_user_session(session_key)
         return fallback_history
 
 # ====================================================================
@@ -9913,21 +10110,21 @@ async def chat_endpoint(req: ChatRequest, request: Request):
 
         user_sessions[session_key] = [SystemMessage(content=prompt_to_use)]
         
-        # กู้คืนความจำจาก Database
+        # กู้คืนความจำจาก Database (จำกัดสูงสุด 36 ข้อความล่าสุด ป้องกัน OOM)
         if session_id:
-            history_rows = execute_query("SELECT role, content FROM logs WHERE username=? AND session_id=? ORDER BY id ASC", (uname, session_id), fetch='all')
+            history_rows = execute_query("SELECT role, content FROM logs WHERE username=? AND session_id=? ORDER BY id DESC LIMIT 36", (uname, session_id), fetch='all')
         else:
-            history_rows = execute_query("SELECT role, content FROM logs WHERE username=? AND session_id IS NULL ORDER BY id ASC LIMIT 50", (uname,), fetch='all')
+            history_rows = execute_query("SELECT role, content FROM logs WHERE username=? AND session_id IS NULL ORDER BY id DESC LIMIT 36", (uname,), fetch='all')
             
         if history_rows:
-            for role, content in history_rows:
+            for role, content in reversed(history_rows):
                 if role == "User":
                     user_sessions[session_key].append(HumanMessage(content=content))
                 else:
                     user_sessions[session_key].append(AIMessage(content=content))
     else:
         # Dynamically refresh system prompt if UI language changed mid-session
-        if user_sessions[session_key] and isinstance(user_sessions[session_key][0], SystemMessage):
+        if user_sessions[session_key] and _is_system_message(user_sessions[session_key][0]):
             curr_content = user_sessions[session_key][0].content
             expected_tag = "[Language Directive - "
             has_tag = expected_tag in curr_content
@@ -9951,6 +10148,7 @@ async def chat_endpoint(req: ChatRequest, request: Request):
                     new_prompt += "\n\n[PERSONA INSTRUCTION]: ผู้ใช้เลือกโหมดผู้จัดการ ให้คุณตอบคำถามแบบดุดัน เน้นผลลัพธ์ ตรงไปตรงมา กระชับ และเน้นกระตุ้นให้เกิดการทำงาน"
                 user_sessions[session_key][0] = SystemMessage(content=new_prompt)
 
+    _touch_user_session(session_key)
     history = user_sessions[session_key]
 
     # Rolling Memory & Token Compression (Kira 2.6)
@@ -10017,12 +10215,9 @@ async def chat_endpoint(req: ChatRequest, request: Request):
             "หลีกเลี่ยงการใช้ตาราง Markdown หรือสัญลักษณ์พิเศษ เพื่อให้อ่านออกเสียงได้ไพเราะเหมือนคุยโทรศัพท์จริง"
         )
 
+    # Persist text-only message in user_sessions so multi-MB base64 images are NEVER retained in RAM across turns
     if req.image_base64:
-        msg_content = [
-            {"type": "text", "text": llm_turn_input},
-            {"type": "image_url", "image_url": {"url": req.image_base64}}
-        ]
-        history.append(HumanMessage(content=msg_content))
+        history.append(HumanMessage(content=f"[แนบรูปภาพแล้ว]\n{llm_turn_input}"))
     else:
         history.append(HumanMessage(content=llm_turn_input))
     
@@ -10062,6 +10257,11 @@ async def chat_endpoint(req: ChatRequest, request: Request):
                 search_term = await asyncio.to_thread(_decide_search, user_input)
             
             temp_history = history.copy()
+            if req.image_base64 and temp_history:
+                temp_history[-1] = HumanMessage(content=[
+                    {"type": "text", "text": llm_turn_input},
+                    {"type": "image_url", "image_url": {"url": req.image_base64}},
+                ])
             
             # --- 🌐 Phase 1: Realtime Autonomous Web Search Trigger ---
             if force_web_search or search_term:
@@ -10192,7 +10392,7 @@ async def chat_endpoint(req: ChatRequest, request: Request):
             
             clean_history = []
             for msg in temp_history:
-                if isinstance(msg, AIMessage):
+                if _is_ai_message(msg):
                     clean_content = msg.content or ""
                     # Never feed prior synthetic resilience/error banners back into LLM context
                     if any(marker in clean_content for marker in (
@@ -10460,6 +10660,12 @@ async def chat_endpoint(req: ChatRequest, request: Request):
                             log_chat(uname, "Kira", full_response, session_id)
                 except Exception as _save_err:
                     print("Error saving chat log in finally:", _save_err)
+            try:
+                temp_history = None
+                clean_history = None
+                _touch_user_session(session_key)
+            except Exception:
+                pass
 
     return StreamingResponse(generate(), media_type="text/plain")
 
@@ -10476,6 +10682,7 @@ async def clear_chat(req: ChatRequest):
     
     prompt_to_use = _get_full_system_prompt(uname)
     user_sessions[session_key] = [SystemMessage(content=prompt_to_use)]
+    _touch_user_session(session_key)
     return {"status": "success", "message": "Cleared"}
 
 # ====================================================================
@@ -12680,7 +12887,7 @@ async def list_admin_subscription_orders(admin_username: Optional[str] = "boss")
         raise HTTPException(status_code=403, detail="ต้องใช้สิทธิ์ผู้สร้าง (Boss) ในการเข้าถึง")
         
     rows = execute_query(
-        "SELECT id, order_id, username, plan_type, plan_title, amount, duration_days, slip_image, status, rejection_reason, created_at, reviewed_at, ai_verified, ai_confidence, ai_audit_details, trans_ref FROM subscription_orders ORDER BY id DESC LIMIT 100",
+        "SELECT id, order_id, username, plan_type, plan_title, amount, duration_days, slip_image, status, rejection_reason, created_at, reviewed_at, ai_verified, ai_confidence, ai_audit_details, trans_ref FROM subscription_orders ORDER BY id DESC LIMIT 40",
         fetch='all'
     )
     orders = []

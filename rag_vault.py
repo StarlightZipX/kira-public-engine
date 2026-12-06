@@ -767,7 +767,7 @@ def search_knowledge_vault(
         return {"results": [], "total_searched": 0, "latency_ms": round((time.perf_counter() - t0) * 1000, 2)}
 
     chunk_rows = execute_query(
-        "SELECT chunk_id, doc_id, chunk_index, page_number, section_title, content, token_json, embedding_json FROM rag_chunks WHERE username=?",
+        "SELECT chunk_id, doc_id, chunk_index, page_number, section_title, content, token_json, embedding_json FROM rag_chunks WHERE username=? ORDER BY id DESC LIMIT 160",
         (clean_user,),
         fetch="all",
     )
