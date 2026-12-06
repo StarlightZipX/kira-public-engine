@@ -332,6 +332,41 @@ class TestDiscordIntelligenceSuite(unittest.TestCase):
         self.assertNotIn("ไม่ขัดข้อง", reply)
         self.assertIn("ขออนุญาตไม่แนะนำวิธีในลักษณะนี้", reply)
 
+    def test_11_vocative_call_with_other_user_mention_accepted(self):
+        """เมื่อเรียก 'คิระ ... <@เพื่อน>' หรือถามถึงเพื่อนด้วยการแท็กชื่อ คิระต้องตอบและเห็นชื่อจริง แต่ถ้าขึ้นต้นแท็กเพื่อนก่อนยังต้องเมิน"""
+        aimee = _make_fake_user(401, "Aimee")
+        one_user = _make_fake_user(1130873870115672176, "One123_83")
+        bot_ch = _make_fake_channel(1551267922880635072, name="🤖﹕𓊈คุยกับบอต𓊉")
+
+        msg_real = _make_fake_message(
+            1301,
+            "คิระ คิดว่าคนชื่อนี้ <@1130873870115672176>  หล่อมั้ย",
+            aimee,
+            bot_ch,
+            mentions=[one_user],
+        )
+        self.assertTrue(discord_bot._is_addressed_to_kira(msg_real))
+        stripped = discord_bot._strip_kira_mentions(msg_real)
+        self.assertIn("One123_83", stripped)
+
+        msg_tail = _make_fake_message(
+            1302,
+            "คิดว่า <@1130873870115672176> หล่อมั้ย คิระ",
+            aimee,
+            bot_ch,
+            mentions=[one_user],
+        )
+        self.assertTrue(discord_bot._is_addressed_to_kira(msg_tail))
+
+        # Messages leading with another member mention MUST still be ignored!
+        for idx, text in enumerate([
+            "<@1130873870115672176> คิระมันชอบแทรก",
+            "<@1130873870115672176> เดี๋ยวเจอกันในเกม",
+            "<@1130873870115672176> คิระถามไรหน่อย",
+        ], start=1310):
+            m_lead = _make_fake_message(idx, text, aimee, bot_ch, mentions=[one_user])
+            self.assertFalse(discord_bot._is_addressed_to_kira(m_lead), f"Should still ignore leading other-mention: {text}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

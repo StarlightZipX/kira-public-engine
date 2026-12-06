@@ -1000,16 +1000,7 @@ def _is_addressed_to_kira(message: discord.Message) -> bool:
     if is_mentioned or is_role_mentioned or is_reply_to_bot or is_prefix:
         return True
 
-    # 2. กันแทรกคนคุยกัน: หากแท็กชื่อสมาชิกคนอื่น / @everyone / @here หรือกด Reply ข้อความของคนอื่น -> ห้ามแทรกเด็ดขาด
-    if isinstance(mentions, (list, tuple, set)):
-        other_mentions = [u for u in mentions if bot_id is None or getattr(u, "id", None) != bot_id]
-        if other_mentions:
-            _record_human_directed_message(chan_id, author_id)
-            return False
-    raw_user_tags = re.findall(r'<@!?(\d+)>', content)
-    if raw_user_tags and (bot_id is None or str(bot_id) not in raw_user_tags):
-        _record_human_directed_message(chan_id, author_id)
-        return False
+    # 2. กันแทรกคนคุยกัน: @everyone / @here หรือกด Reply ข้อความของคนอื่น -> ห้ามแทรก
     if "@everyone" in content_lower or "@here" in content_lower:
         return False
     if getattr(message, "reference", None) is not None:
@@ -1020,11 +1011,37 @@ def _is_addressed_to_kira(message: discord.Message) -> bool:
     if _is_third_person_about_kira(content):
         return False
 
-    # 4. เรียกชื่อคิระโดยตรงในประโยค (Vocative Call) -> ตอบ
+    # 4. ตรวจจับกรณีแท็กชื่อสมาชิกคนอื่นในห้อง:
+    #    - หากขึ้นต้นด้วยแท็กคนอื่น -> ถือว่ากำลังคุยกับคนนั้น (ห้ามแทรก)
+    #    - แต่หากเรียกคิระชัดเจน (เช่น 'คิระ คิดว่าคนชื่อนี้ @เพื่อน หล่อมั้ย') -> ตอบได้!
+    has_other_mentions = False
+    if isinstance(mentions, (list, tuple, set)):
+        other_mentions = [u for u in mentions if bot_id is None or getattr(u, "id", None) != bot_id]
+        if other_mentions:
+            has_other_mentions = True
+    raw_user_tags = re.findall(r'<@!?(\d+)>', content)
+    if raw_user_tags and (bot_id is None or str(bot_id) not in raw_user_tags):
+        has_other_mentions = True
+
+    if has_other_mentions:
+        leading_raw = re.match(r'^\s*<@!?(\d+)>', content)
+        leading_at_other = bool(re.match(r'^\s*@[A-Za-z0-9_ก-๙]+', content)) and not bool(
+            re.match(r'^\s*@(?:kira|คิระ|🤖kira)(?:\s|[,:!?]|$)', content_lower)
+        )
+        starts_with_other_mention = bool(
+            (leading_raw and (bot_id is None or leading_raw.group(1) != str(bot_id)))
+            or leading_at_other
+        )
+        if not starts_with_other_mention and _is_direct_vocative_call(content):
+            return True
+        _record_human_directed_message(chan_id, author_id)
+        return False
+
+    # 5. เรียกชื่อคิระโดยตรงในประโยค (Vocative Call) -> ตอบ
     if _is_direct_vocative_call(content):
         return True
 
-    # 5. ห้องเฉพาะของคิระ (#kira / #bot-chat / #คุยกับบอท):
+    # 6. ห้องเฉพาะของคิระ (#kira / #bot-chat / #คุยกับบอท):
     # ตอบเฉพาะกรณีผู้ใช้กำลังถาม/สั่งงานเดี่ยวๆ กับบอทจริง ไม่แทรกหากกำลังคุยเล่น มีหลายคนคุยกัน หรือเพิ่ง Reply หาคนอื่นในห้อง
     if _is_kira_channel(message.channel):
         if _is_casual_human_banter(content):
@@ -1055,6 +1072,16 @@ def _strip_kira_mentions(message: discord.Message) -> str:
     t = re.sub(r'^[@\s]*(?:🤖\s*)?(?:พี่คิระ|น้องคิระ|คิระ)[,:\s]*', '', t, flags=re.IGNORECASE)
     t = re.sub(r'^[@\s]*(?:🤖\s*)?kira(?:\s+|$)[,:\s]*', '', t, flags=re.IGNORECASE)
     t = re.sub(r'\s*@\s*(?:🤖\s*)?(?:kira|คิระ|น้องคิระ|พี่คิระ)\s*\Z', '', t, flags=re.IGNORECASE)
+    # แปลง <@USER_ID> ของสมาชิกคนอื่นให้เห็นชื่อแสดงผลชัดเจน (เพื่อให้อ่านชื่อและโต้ตอบถูกคน)
+    mentions = getattr(message, "mentions", None)
+    bot_id = getattr(bot.user, "id", None) if bot.user else None
+    if isinstance(mentions, (list, tuple, set)):
+        for u in mentions:
+            uid = getattr(u, "id", None)
+            if uid and uid != bot_id:
+                uname = getattr(u, "display_name", None) or getattr(u, "name", "")
+                if uname:
+                    t = t.replace(f"<@{uid}>", f"{uname} (<@{uid}>)").replace(f"<@!{uid}>", f"{uname} (<@{uid}>)")
     return t.strip()
 
 

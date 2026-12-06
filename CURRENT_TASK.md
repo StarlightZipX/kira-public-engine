@@ -14,6 +14,7 @@
 7. **แก้ปัญหาจริงจากการไล่อ่านแชต Discord `#🤖﹕𓊈คุยกับบอต𓊉` (`1551267922880635072`) (`discord_bot.py`, `test_discord_intelligence_suite.py`):**
    - **Thai No-Space Vocative & Topic `'มัน'` Fix:** แก้ `_is_direct_vocative_call()` ให้รองรับคำเรียกชื่อติดคำภาษาไทยที่ไม่เว้นวรรค (เช่น `"คิระลองส่ง..."`, `"คิระใช้อิโมจินี้..."`, `"คิระลองหาข้อมูล..."`, `"คิระว่าระหว่าง..."`) และปรับ `_THIRD_PERSON_KIRA_PATTERNS` แยก `'คิระมัน...'` (นินทา) ออกจาก `'คิระ มันมี'` / `'คิระ มันคืออะไร'` (ถามตรงถึงหัวข้อ)
    - **Guild Custom Emoji & Persistent Emoji Memory:** ส่งรายการ `guild.emojis` เข้า `query_kira_engine` เมื่อผู้ใช้ถามเรื่องอีโมจิ พร้อมบันทึก Custom Emoji ที่สมาชิกสอนลง `living_knowledge` (`channel:{channel_id}`, `category='channel_emoji'`) เพื่อไม่ให้หายหลัง Render รีสตาร์ต
+   - **Vocative Call with Member `@Mention` as Topic:** ปรับ `_is_addressed_to_kira()` ให้ตอบเมื่อถูกเรียก `คิระ` ชัดเจนแม้มีการแท็กชื่อสมาชิกอื่นอยู่ในประโยค (เช่น `"คิระ คิดว่าคนชื่อนี้ <@ID> หล่อมั้ย"`) โดยยังบล็อกข้อความที่ขึ้นต้นด้วยแท็กคนอื่น และเพิ่มการแปลง `<@USER_ID>` ใน `_strip_kira_mentions()` ให้เห็นชื่อแสดงผลชัดเจน
    - **Safety Boundary Guard on Refusal Override:** เพิ่ม `_is_harm_or_disposal_query()` ป้องกันไม่ให้คำถามแนวอันตราย/กำจัดซากถูกปัดตอบเป็น `"ประเด็นนี้ไม่ขัดข้องค่ะ"`
    - **Custom Emoji Play & Refusal Loop + Anti-Interruption:** ขยาย `is_refusal_text()`, `_strip_discord_emojis()`, `HUMAN_DIRECTED_COOLDOWN = 120`, lean `commands.Bot` caching (`max_messages=80`, `chunk_guilds_at_startup=False`) และกัน Web error banner หลุดเข้า Discord
 
