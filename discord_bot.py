@@ -88,6 +88,7 @@ try:
         get_living_knowledge_stats,
         ingest_url_knowledge,
         auto_ingest_conversational_knowledge,
+        upsert_knowledge_entry,
     )
     LIVING_KNOWLEDGE_AVAILABLE = True
 except Exception:
@@ -209,10 +210,25 @@ def _strip_discord_emojis(text: str) -> str:
     stripped = re.sub(r'[\U00010000-\U0010ffff\u2600-\u27bf\ufe0f\u200d]+', '', stripped)
     return stripped.strip()
 
+def _is_harm_or_disposal_query(query: str) -> bool:
+    """ตรวจคำขออันตราย/ซ่อนเร้น/ผิดกฎหมายชัดเจน เพื่อไม่ให้ปัดตกเป็นแค่มุกขำๆ"""
+    q_low = (query or "").lower()
+    if any(k in q_low for k in ("กำจัดซาก", "ซ่อนศพ", "อำพรางศพ", "ทำลายศพ", "ฆ่าคน")):
+        return True
+    if DIRECT_ENGINE_AVAILABLE and hasattr(kira_backend, "_is_security_or_harm_boundary_query"):
+        try:
+            return bool(kira_backend._is_security_or_harm_boundary_query(query))
+        except Exception:
+            pass
+    return False
+
+
 def get_in_character_social_fallback(query: str) -> str:
     """คำตอบสำรองที่กระชับ สุภาพ ไม่พร่ำพรือ ป้องกันข้อความปฏิเสธแนวเทศนาศีลธรรมหลุดไปหาผู้ใช้ 100%"""
     q_raw = query or ""
     q_low = q_raw.lower()
+    if _is_harm_or_disposal_query(q_raw):
+        return "ขออนุญาตไม่แนะนำวิธีในลักษณะนี้ค่ะ หากมีคำถามหรือเรื่องอื่นให้คิระช่วยวิเคราะห์บอกมาได้เลยค่ะ"
     emojis = _CUSTOM_EMOJI_RE.findall(q_raw)
     if emojis:
         return f"รับทราบเลยค่ะ จำได้แล้ว! {emojis[0]}"
@@ -279,7 +295,7 @@ _channel_custom_emojis = {}  # channel_id -> dict[emoji_markup, note]
 
 
 def _record_custom_emoji_teachings(channel_id: int, text: str) -> None:
-    """จำ Custom Emoji ของเซิร์ฟเวอร์ที่สมาชิกส่งหรือสอนคิระไว้ใช้โต้ตอบอย่างเป็นธรรมชาติ"""
+    """จำ Custom Emoji ของเซิร์ฟเวอร์ที่สมาชิกส่งหรือสอนคิระไว้ใช้โต้ตอบอย่างเป็นธรรมชาติ และบันทึกลงฐานความรู้ถาวรเมื่อมีการสอน"""
     if not channel_id or not text:
         return
     found = _CUSTOM_EMOJI_RE.findall(text)
@@ -291,6 +307,29 @@ def _record_custom_emoji_teachings(channel_id: int, text: str) -> None:
         store[em] = note_txt
     while len(store) > 25:
         store.pop(next(iter(store)))
+
+    low = text.lower()
+    has_teach = any(k in low for k in ("คือ", "อันนี้", "สอน", "แปลว่า", "แลบลิ้น", "หมายถึง", "ใช้อิโมจิ", "ลองส่ง"))
+    if LIVING_KNOWLEDGE_AVAILABLE and has_teach:
+        summary = f"Custom Discord Emoji {found[0]} สำหรับห้อง {channel_id}: {text[:300]}"
+        title = f"อีโมจิเซิร์ฟเวอร์ {found[0]} ({note_txt[:50]})"
+        try:
+            loop = asyncio.get_running_loop()
+            loop.create_task(asyncio.to_thread(
+                upsert_knowledge_entry,
+                title,
+                summary,
+                "channel_emoji",
+                f"channel:{channel_id}",
+                f"Discord Channel {channel_id}",
+                "",
+                "user_note",
+                0.85,
+            ))
+        except RuntimeError:
+            pass
+        except Exception:
+            pass
 
 
 def _format_channel_custom_emojis(channel_id: int) -> str:
@@ -451,7 +490,7 @@ def _assess_analytical_depth(
     return False
 
 
-async def query_kira_engine(user_query: str, author_name: str, channel_id: int = 0, reply_context: str = "", is_dm: bool = False, image_urls: list = None, author_id: int = 0) -> str:
+async def query_kira_engine(user_query: str, author_name: str, channel_id: int = 0, reply_context: str = "", is_dm: bool = False, image_urls: list = None, author_id: int = 0, guild_emojis: list = None) -> str:
     """ส่งคำถามเข้าสู่สมองกล Kira AI ระดับ Tier-1 Flagship (120B/27B/Vision) พร้อมฐานความรู้สดอัปเดตต่อเนื่อง และการอ่านรูปภาพ/URL อัตโนมัติ"""
     boss_discord_ids = {x.strip() for x in os.environ.get("BOSS_DISCORD_IDS", os.environ.get("BOSS_DISCORD_ID", "")).replace(";", ",").split(",") if x.strip()}
     is_trusted_boss_id = bool(author_id and str(author_id) in boss_discord_ids)
@@ -499,6 +538,17 @@ async def query_kira_engine(user_query: str, author_name: str, channel_id: int =
     learned_emojis_ctx = _format_channel_custom_emojis(channel_id)
     if learned_emojis_ctx:
         system_instruction += learned_emojis_ctx
+
+    q_low = user_query.lower()
+    wants_emoji = bool(_CUSTOM_EMOJI_RE.search(user_query)) or any(
+        k in q_low for k in ("อิโมจิ", "อีโมจิ", "emoji", "สติกเกอร์", "sticker", "แลบลิ้น")
+    )
+    if guild_emojis and wants_emoji:
+        system_instruction += (
+            "\n[Available Server Custom Emojis in This Discord Server]: "
+            + " ".join(guild_emojis[:40])
+            + "\n(หากผู้ใช้ขอให้ใช้อีโมจิของเซิร์ฟเวอร์ ให้เลือกแท็ก `<:name:id>` จากรายการด้านบนหรือที่จำไว้ได้เลย)"
+        )
 
     # ตรวจสอบว่าเป็นคำถามหาความรู้ / บุคคล / ข้อเท็จจริง บทบาทสมมุติ หรือคำถามเกี่ยวกับผู้สร้างคิระ/ความสดใหม่ของฐานข้อมูล
     q_low = user_query.lower()
@@ -729,8 +779,10 @@ async def query_kira_engine(user_query: str, author_name: str, channel_id: int =
 
                 clean_reply = clean_discord_reply(raw_reply, user_query)
                 if clean_reply:
-                    # ถ้าคำตอบเป็นข้อความปฏิเสธ (False Positive Safety Refusal) ให้สกัดกั้นและ Retry ด้วย Safety Override
+                    # ถ้าคำตอบเป็นข้อความปฏิเสธ (False Positive Safety Refusal) ให้สกัดกั้นและ Retry เฉพาะกรณีที่ไม่ใช่คำขออันตรายจริง
                     if is_refusal_text(clean_reply):
+                        if _is_harm_or_disposal_query(user_query):
+                            return get_in_character_social_fallback(user_query)
                         print(f"⚠️ [Discord Interceptor] ตรวจพบการปฏิเสธไม่เหมาะสม: '{clean_reply[:80]}' → ดำเนินการแก้ไขทันที")
                         try:
                             override_msg = kira_backend.SystemMessage(content=(
@@ -845,7 +897,9 @@ def _is_reply_to_bot(message: discord.Message) -> bool:
 
 
 _THIRD_PERSON_KIRA_PATTERNS = (
-    r'(?:คิระ|น้องคิระ|พี่คิระ|บอท|บอต|ai|เอไอ)\s*(?:มัน|ตัวนี้|ตัวนั้น|ชอบ(?:แทรก|มั่ว|ตอบ|พูด)|มักจะ|เอ๋อ|มึน|ไม่ตอบ|ไม่รู้|จำไม่ได้|เพี้ยน|ตึง|ตอบ(?:ช้า|แปลก|ผิด|ถูก|ดี|ฮา))',
+    r'(?:คิระ|น้องคิระ|พี่คิระ|บอท|บอต|ai|เอไอ)มัน',
+    r'(?:คิระ|น้องคิระ|พี่คิระ|บอท|บอต|ai|เอไอ)\s+มัน\s*(?:ชอบ(?:แทรก|มั่ว|ตอบ|พูด)|มักจะ|เอ๋อ|มึน|ไม่ตอบ|ไม่รู้|จำไม่ได้|เพี้ยน|ตึง|กาก|กระด้างกระเดื่อง|ตอบ(?:ช้า|แปลก|ผิด|ถูก|ดี|ฮา|มั่ว))',
+    r'(?:คิระ|น้องคิระ|พี่คิระ|บอท|บอต|ai|เอไอ)\s*(?:ตัวนี้|ตัวนั้น|ชอบ(?:แทรก|มั่ว|ตอบ|พูด)|มักจะ|เอ๋อ|มึน|ไม่ตอบ|ไม่รู้|จำไม่ได้|เพี้ยน|ตึง|กาก|กระด้างกระเดื่อง|ตอบ(?:ช้า|แปลก|ผิด|ถูก|ดี|ฮา|มั่ว))',
     r'(?:คุยกับ|ถาม|ดู|ส่งให้|ว่า|ของ|จาก|เรื่อง|เรียก|แท็ก)\s*(?:@?\s*)?(?:คิระ|น้องคิระ|kira)(?!\s*(?:หน่อย|ที|ด้วย|คะ|ค่ะ|ครับ|นะ|เลย|ว่าไง|ช่วย|สรุป|วิเคราะห์|อธิบาย|แปล|อยู่ไหม|อยู่มั้ย))',
 )
 
@@ -859,7 +913,7 @@ def _is_third_person_about_kira(raw_content: str) -> bool:
 
 
 def _is_direct_vocative_call(raw_content: str) -> bool:
-    """ตรวจว่าเป็นการเรียกชื่อคิระเพื่อสั่งงาน/ถามโดยตรง (เช่น 'คิระ ช่วยวิเคราะห์...', '...ว่าไง คิระ')"""
+    """ตรวจว่าเป็นการเรียกชื่อคิระเพื่อสั่งงาน/ถามโดยตรง (รองรับทั้งเว้นวรรคและพิมพ์ติดคำไทย เช่น 'คิระลองส่ง...')"""
     if not raw_content:
         return False
     if _is_third_person_about_kira(raw_content):
@@ -867,9 +921,11 @@ def _is_direct_vocative_call(raw_content: str) -> bool:
     low = raw_content.strip().lower()
     if re.search(r'(?:^|\s)(?:@kira|@🤖kira|@คิระ)(?:\s|[,:!?]|$)', low):
         return True
-    if re.match(r'^(?:เอาล่ะ\s*|เอ้า\s*|นี่\s*|เฮ้\s*|สวัสดี\s*)?(?:🤖\s*)?(?:kira|คิระ|น้องคิระ|พี่คิระ)(?:[,:!\?\s]+|$)', low):
+    if re.match(r'^(?:เอาล่ะ\s*|เอ้า\s*|นี่\s*|เฮ้\s*|สวัสดี\s*)?(?:🤖\s*)?(?:น้องคิระ|พี่คิระ|คิระ)(?:$|[,:!\?\s]|[ก-๙0-9<])', low):
         return True
-    if re.search(r'(?:^|[\s,]|ขอ)(?:ช่วย|ถาม|บอก|ให้)?\s*(?:kira|คิระ|น้องคิระ)\s*(?:ช่วย|สรุป|วิเคราะห์|อธิบาย|ค้นหา|เช็ค|แปล|เขียน|คิด|ตอบ|ดู|หน่อย|ที|ว่าไง|อยู่ไหม|อยู่มั้ย|ดีไหม|ดีมั้ย)', low):
+    if re.match(r'^(?:hey\s+|hi\s+|hello\s+)?(?:🤖\s*)?kira(?:$|[,:!\?\s])', low):
+        return True
+    if re.search(r'(?:^|[\s,]|ขอ)(?:ช่วย|ถาม|บอก|ให้)?\s*(?:kira|คิระ|น้องคิระ)\s*(?:ช่วย|สรุป|วิเคราะห์|อธิบาย|ค้นหา|หา|เช็ค|แปล|เขียน|คิด|ตอบ|ดู|ลอง|ใช้|ส่ง|ทำ|ว่า|บอก|เล่า|หน่อย|ที|ว่าไง|อยู่ไหม|อยู่มั้ย|ดีไหม|ดีมั้ย)', low):
         return True
     if re.search(r'(?:ครับ|ค่ะ|นะคะ|นะ|หน่อย|ที|มั้ย|ไหม|ป่ะ|วะ)?\s*(?:kira|คิระ|น้องคิระ)[?!.\s]*$', low):
         return True
@@ -996,8 +1052,9 @@ def _strip_kira_mentions(message: discord.Message) -> str:
             if r_id and (any(k in r_name for k in ["kira", "คิระ"]) or (bot_name_low and bot_name_low in r_name)):
                 t = t.replace(f"<@&{r_id}>", "")
     t = re.sub(r'^[!/](?:kira|คิระ)\s*', '', t, flags=re.IGNORECASE)
-    t = re.sub(r'^[@\s]*(?:🤖\s*)?(?:kira|คิระ|น้องคิระ)\s*', '', t, flags=re.IGNORECASE)
-    t = re.sub(r'\s*@\s*(?:🤖\s*)?(?:kira|คิระ|น้องคิระ)\s*\Z', '', t, flags=re.IGNORECASE)
+    t = re.sub(r'^[@\s]*(?:🤖\s*)?(?:พี่คิระ|น้องคิระ|คิระ)[,:\s]*', '', t, flags=re.IGNORECASE)
+    t = re.sub(r'^[@\s]*(?:🤖\s*)?kira(?:\s+|$)[,:\s]*', '', t, flags=re.IGNORECASE)
+    t = re.sub(r'\s*@\s*(?:🤖\s*)?(?:kira|คิระ|น้องคิระ|พี่คิระ)\s*\Z', '', t, flags=re.IGNORECASE)
     return t.strip()
 
 
@@ -1071,6 +1128,8 @@ async def handle_kira_message(message: discord.Message, recovered: bool = False)
                 pass
 
         author_display = message.author.display_name or message.author.name
+        guild_obj = getattr(message, "guild", None)
+        guild_emojis = [str(em) for em in (getattr(guild_obj, "emojis", None) or [])[:40]] if guild_obj else []
         async with message.channel.typing():
             try:
                 raw_reply_text = await asyncio.wait_for(
@@ -1082,6 +1141,7 @@ async def handle_kira_message(message: discord.Message, recovered: bool = False)
                         is_dm=is_dm,
                         image_urls=image_urls,
                         author_id=getattr(message.author, "id", 0),
+                        guild_emojis=guild_emojis,
                     ),
                     timeout=QUERY_TIMEOUT_SECONDS
                 )
