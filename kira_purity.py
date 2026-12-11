@@ -7,6 +7,8 @@
 import re
 from typing import Optional
 
+from kira_rust_bridge import rs_sanitize_foreign_tokens, rs_scrub_internal_model_slugs
+
 # พจนานุกรมแปลงคำศัพท์ต่างประเทศที่โมเดลมักทำ Token Bleeding ให้เป็นคำไทยที่สละสลวย
 FOREIGN_TOKEN_MAP = {
     # ภาษาอาหรับ/เปอร์เซียเชิงปรัชญาและตัวตน (Arabic/Persian Philosophical Terms)
@@ -80,6 +82,7 @@ FOREIGN_TOKEN_MAP = {
 }
 
 CHINESE_TACTICAL_MAP = FOREIGN_TOKEN_MAP  # Backwards compatibility
+_FOREIGN_TOKEN_PAIRS = list(FOREIGN_TOKEN_MAP.items())
 
 
 def sanitize_foreign_token_leakage(text: str, user_query: str = "") -> str:
@@ -88,6 +91,10 @@ def sanitize_foreign_token_leakage(text: str, user_query: str = "") -> str:
     """
     if not text:
         return text
+
+    rs_cleaned = rs_sanitize_foreign_tokens(text, user_query or "", _FOREIGN_TOKEN_PAIRS)
+    if rs_cleaned is not None:
+        return rs_cleaned
 
     uq = (user_query or "").lower()
 
@@ -381,9 +388,13 @@ def sanitize_kira_identity(text: str, user_query: str = "", ui_lang: str = "th")
 
     t = text
 
-    # 1. กวาดล้างชื่อโมเดลภายใน/ความลับโครงสร้างสถาปัตยกรรมออกจากคำตอบสาธารณะ
-    for pat in _INTERNAL_TECH_SECRET_PATTERNS:
-        t = re.sub(pat, 'Kira AI Core', t, flags=re.IGNORECASE)
+    # 1. กวาดล้างชื่อโมเดลภายใน/ความลับโครงสร้างสถาปัตยกรรมออกจากคำตอบสาธารณะ (Rust Anti-ReDoS when active)
+    rs_scrubbed = rs_scrub_internal_model_slugs(t, "Kira AI Core")
+    if rs_scrubbed is not None:
+        t = rs_scrubbed
+    else:
+        for pat in _INTERNAL_TECH_SECRET_PATTERNS:
+            t = re.sub(pat, 'Kira AI Core', t, flags=re.IGNORECASE)
 
     # 2. กรณีเป็นคำถามเกี่ยวกับผู้สร้าง / ทีมงาน / ตัวตนของคิระโดยตรง และผลลัพธ์จากโมเดลหลุดอ้างค่ายอื่น
     if is_creator_identity_query(user_query) and has_third_party_identity_leak(t, user_query=user_query):

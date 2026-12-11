@@ -23,6 +23,8 @@ import requests
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from kira_rust_bridge import rs_batch_cosine_json, rs_fold_vector
+
 living_knowledge_router = APIRouter(
     prefix="/api/knowledge",
     tags=["Kira Continuous Living Knowledge Engine"],
@@ -121,6 +123,9 @@ def _fold_vector(vec: List[float], dim: int = _LK_VECTOR_DIM) -> List[float]:
     """Fold a dense vector down to compact `dim` dimensions and round to 3 decimals to save RAM/DB space."""
     if not vec:
         return []
+    rs_folded = rs_fold_vector(vec, dim)
+    if rs_folded is not None and len(rs_folded) == dim:
+        return rs_folded
     folded = [0.0] * dim
     for idx, val in enumerate(vec):
         if val:
@@ -664,18 +669,25 @@ def search_living_knowledge(
         q_vec_1024 = compute_semantic_vector(clean_query, token_counts=q_toks)
         q_vec_128 = _fold_vector(q_vec_1024, _LK_VECTOR_DIM)
         q_keys = set(q_toks.keys())
+        rs_cos_list = rs_batch_cosine_json(q_vec_1024, q_vec_128, [r[10] or "" for r in rows])
 
         scored = []
-        for r in rows:
+        for idx, r in enumerate(rows):
             r_id, r_scope, r_title, r_summary, r_cat, r_src, r_url, r_trust, r_conf, tok_j, vec_j, r_upd = r
             try:
-                r_vec = json.loads(vec_j) if vec_j else []
                 r_toks = json.loads(tok_j) if tok_j else {}
             except Exception:
-                r_vec, r_toks = [], {}
+                r_toks = {}
 
-            target_q_vec = q_vec_128 if len(r_vec) == _LK_VECTOR_DIM else q_vec_1024
-            cos = cosine_similarity_l2(target_q_vec, r_vec)
+            if rs_cos_list is not None and idx < len(rs_cos_list):
+                cos = rs_cos_list[idx]
+            else:
+                try:
+                    r_vec = json.loads(vec_j) if vec_j else []
+                except Exception:
+                    r_vec = []
+                target_q_vec = q_vec_128 if len(r_vec) == _LK_VECTOR_DIM else q_vec_1024
+                cos = cosine_similarity_l2(target_q_vec, r_vec)
             overlap = 0.0
             if q_keys and r_toks:
                 matched = sum(min(q_toks[k], r_toks.get(k, 0)) for k in q_keys if k in r_toks)

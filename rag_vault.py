@@ -17,6 +17,11 @@ import time
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
+from kira_rust_bridge import (
+    rs_batch_cosine_json,
+    rs_cosine_similarity_l2,
+    rs_project_semantic_vector,
+)
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
@@ -283,9 +288,14 @@ def compute_semantic_vector(text: str, token_counts: Optional[Counter] = None, d
         return ollama_vec
 
     counts = token_counts if token_counts is not None else tokenize_multilingual(text)
-    vec = [0.0] * dim
     if not counts:
-        return vec
+        return [0.0] * dim
+
+    rs_vec = rs_project_semantic_vector(dict(counts), dim)
+    if rs_vec is not None and len(rs_vec) == dim:
+        return rs_vec
+
+    vec = [0.0] * dim
 
     for feat, tf in counts.items():
         weight = 1.0 + math.log1p(tf)
@@ -328,6 +338,9 @@ def compute_semantic_vector(text: str, token_counts: Optional[Counter] = None, d
 def cosine_similarity_l2(vec_a: List[float], vec_b: List[float]) -> float:
     if not vec_a or not vec_b:
         return 0.0
+    rs_cos = rs_cosine_similarity_l2(vec_a, vec_b)
+    if rs_cos is not None:
+        return rs_cos
     min_len = min(len(vec_a), len(vec_b))
     if min_len == 0:
         return 0.0
@@ -811,7 +824,9 @@ def search_knowledge_vault(
     b = 0.75
 
     raw_bm25_scores: List[float] = []
-    cosine_scores: List[float] = []
+    rs_cosines = rs_batch_cosine_json(q_vec, [], [r[7] or "" for r in candidates])
+    cosine_scores: List[float] = list(rs_cosines) if rs_cosines is not None and len(rs_cosines) == len(candidates) else []
+    use_rust_batch = bool(cosine_scores)
     phrase_boosts: List[float] = []
 
     for idx, r in enumerate(candidates):
@@ -831,12 +846,13 @@ def search_knowledge_vault(
             bm25 += idf * ((tf_doc * (k1 + 1.0)) / denom) * feat_boost * (1.0 + 0.15 * math.log1p(q_tf))
         raw_bm25_scores.append(bm25)
 
-        # 2. 256D Vector Cosine Similarity
-        try:
-            c_vec = json.loads(r[7]) if r[7] else []
-        except Exception:
-            c_vec = []
-        cosine_scores.append(cosine_similarity_l2(q_vec, c_vec))
+        # 2. 1024D Vector Cosine Similarity (Rust batch when active, Python fallback otherwise)
+        if not use_rust_batch:
+            try:
+                c_vec = json.loads(r[7]) if r[7] else []
+            except Exception:
+                c_vec = []
+            cosine_scores.append(cosine_similarity_l2(q_vec, c_vec))
 
         # 3. Exact phrase / numeric anchor boost
         c_content_lower = f"{allowed_docs[r[1]]['filename']} {r[4]} {r[5]}".lower()

@@ -1,0 +1,26 @@
+[package]
+name = "kira_core_rs"
+version = "0.1.0"
+edition = "2021"
+description = "100% Safe Rust high-speed vector & Anti-ReDoS sanitizer core for Kira AI"
+
+[lib]
+name = "kira_core_rs"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+python = ["dep:pyo3"]
+extension-module = ["python", "pyo3/extension-module"]
+
+[dependencies]
+pyo3 = { version = "0.22", features = ["abi3-py39"], optional = true }
+blake2 = "0.10"
+regex = "1.11"
+serde_json = "1.0"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

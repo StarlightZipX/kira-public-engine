@@ -94,6 +94,7 @@ logger = logging.getLogger("kira_engine")
 # บังคับใช้ UTF-8
 sys.stdout.reconfigure(encoding='utf-8')
 
+from kira_rust_bridge import get_rust_core_status
 from kira_purity import (
     FOREIGN_TOKEN_MAP,
     CHINESE_TACTICAL_MAP,
@@ -650,6 +651,7 @@ async def health_check():
         "uptime_seconds": uptime_sec,
         "memory_rss_mb": _get_process_rss_mb(),
         "active_sessions": len(user_sessions),
+        "rust_core": get_rust_core_status(),
         "active_nodes": {
             "groq_keys": len(API_KEYS),
             "openrouter_keys": len(OPENROUTER_API_KEYS),
