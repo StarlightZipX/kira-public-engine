@@ -14,3 +14,4 @@ python-dotenv
 edge-tts
 httpx
 discord.py
+kira_core_rs @ https://github.com/StarlightZipX/kira-public-engine/releases/download/rust-core-v0.1.0/kira_core_rs-0.1.0-cp39-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl ; sys_platform == "linux" and platform_machine == "x86_64"

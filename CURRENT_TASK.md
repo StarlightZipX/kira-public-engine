@@ -5,7 +5,13 @@
 - **Production Endpoint:** `https://kira-public-engine.onrender.com` (Auto-Deploy ผ่าน `origin/main`)
 - **กำหนดการ v3.0:** เตรียมปล่อย **Kira v3.0** ช่วง **ปีใหม่** ตามกำหนดการของบอส (คงสาย `v2.9.8` ไว้ในระหว่างนี้)
 
-## ✅ งานระดับจุลภาคที่เพิ่งทำเสร็จสมบูรณ์ (Render OOM Memory Leak Hardening + Discord Live Chat Fixes in v2.9.8)
+## ✅ งานระดับจุลภาคที่เพิ่งทำเสร็จสมบูรณ์ (Hybrid Python + Safe Rust Core `kira_core_rs v0.1.0` in v2.9.8)
+8. **Kira Hybrid Python + Safe Rust Core Engine (`rust_core/`, `kira_rust_bridge.py`, `.github/workflows/build_rust_core.yml`, `rag_vault.py`, `living_knowledge.py`, `kira_purity.py`, `app.py`, `requirements.txt`, `test_rust_hybrid_suite.py`):**
+   - **100% Safe Rust PyO3 Extension (`#![forbid(unsafe_code)]`, `abi3-py39`, GIL-released):** สร้างโมดูล `kira_core_rs v0.1.0` แพ็กคู่ (1) **Vector Search Engine** (`project_semantic_vector` 1024D Blake2b, `fold_vector` 128D, `cosine_similarity_l2`, และ `batch_cosine_json` แปลง/คำนวณเวกเตอร์ใน Rust โดยไม่สร้าง float heap ใน Python) และ (2) **Anti-ReDoS Text Sanitizer** (`sanitize_foreign_tokens` + `scrub_internal_model_slugs` ใช้ Rust linear-time $O(n)$ `regex`)
+   - **GitHub Actions Linux Wheel CI → Render Prebuilt Install:** `.github/workflows/build_rust_core.yml` รัน `cargo test`, สร้าง `.whl` (`manylinux2014` x86_64), ทดสอบ `REQUIRE_RUST_CORE=1 pytest`, และอัปโหลดลง GitHub Release `rust-core-v0.1.0` ให้ `requirements.txt` บน Render ติดตั้งได้ทันทีภายในไม่กี่วินาทีโดยไม่กิน RAM ตอน Build
+   - **Dual-Mode Architecture + Health Telemetry:** เชื่อมผ่าน `kira_rust_bridge.py` พร้อม Fallback กลับ Python 100% และรายงานสถานะ `rust_core` (`active`, `engine`, `version`, `safe_rust`) ใน `GET /api/health`
+
+## ✅ งานก่อนหน้าในสาย v2.9.8 (Render OOM Hardening & Discord Fixes)
 6. **แก้ปัญหา Render 512 MB OOM Alert (`app.py`, `living_knowledge.py`, `rag_vault.py`, `discord_bot.py`, `requirements.txt`, `test_memory_hygiene_suite.py`):**
    - **ถอด LangChain Bloat (~183.3 MB RAM saved):** ลบ `from langchain_groq import ChatGroq`, `langchain_core`, `langchain_community`, `langchain_text_splitters` ออกจาก `app.py` และ `requirements.txt` เปลี่ยนเป็น lightweight `_BaseMessage` (`__slots__`) และใช้ `duckduckgo_search.DDGS` โดยตรง — ลด RSS หลังโหลด `app+discord_bot` จาก **293.2 MB → 109.9 MB (-183.3 MB / -62.5%)**
    - **ป้องกัน Session & Base64 Memory Leak:** เปลี่ยน `user_sessions` เป็น LRU `OrderedDict` (`MAX_USER_SESSIONS = 35`, `MAX_SESSION_MESSAGES = 24`), ไม่เก็บ `data:image/...;base64` ลงใน session RAM หลังจบเทิร์น, จำกัด log hydration จาก DB ไว้ `LIMIT 36`, และลด query `/admin_boss` (`LIMIT 150`) + `/api/admin/subscription/orders` (`LIMIT 40`)
