@@ -5,7 +5,14 @@
 - **Production Endpoint:** `https://kira-public-engine.onrender.com` (Auto-Deploy ผ่าน `origin/main`)
 - **กำหนดการ v3.0:** เตรียมปล่อย **Kira v3.0** ช่วง **ปีใหม่** ตามกำหนดการของบอส (คงสาย `v2.9.8` ไว้ในระหว่างนี้)
 
-## ✅ งานระดับจุลภาคที่เพิ่งทำเสร็จสมบูรณ์ (แก้ปัญหา Discord ออนไลน์แต่เงียบไม่ตอบจาก HTTP 429 & Render DB Failover)
+## ✅ งานระดับจุลภาคที่เพิ่งทำเสร็จสมบูรณ์ (โหมดคุยต่อเนื่อง 1-ต่อ-1 เฉพาะห้องคุยกับบอทใน Discord)
+10. **Discord 1-on-1 Continuous Conversation Mode (`discord_bot.py`, `test_discord_intelligence_suite.py`):**
+   - **ใช้เฉพาะห้องคุยกับบอท (`_is_kira_channel`):** เมื่อมีคนแท็ก/เรียกคิระใน `#คุยกับบอต` / `#kira` / `#bot-chat` และคิระตอบกลับ (`handle_kira_message`, `not recovered`) ระบบจะเปิด `_active_bot_sessions[channel_id]` ให้คนเดิมพิมพ์ต่อได้โดยไม่ต้องแท็ก `@Kira` ซ้ำ (ไม่เปิดในห้องทั่วไป `#general`)
+   - **ตัดจบเมื่อมีคนแทรก & บอกลา:** ทันทีที่สมาชิกคนอื่นพิมพ์แทรกเข้ามาในห้อง (หรือมีการ Reply/แท็กคนอื่น, `@everyone`/`@here`, นินทาบุคคลที่สาม, หรือบอกลา/ด่าบอทใน `_SESSION_END_TOKENS`) ระบบจะล้าง session และติดธง `_session_interrupted_at[channel_id]` เพื่อหยุดต่อบทจนกว่าจะมีคนแท็กเรียกคิระใหม่อีกครั้ง
+   - **หมดเวลาอัตโนมัติ (4 นาที):** `ACTIVE_SESSION_TTL_SECONDS = 240` วินาที ล้างอัตโนมัติเมื่อไม่มีการโต้ตอบและผ่าน `prune_discord_caches()`
+   - **Telemetry & Tests:** แสดง `active_bot_sessions` ใน `get_bot_status()` (`/api/health`) และเพิ่มเทสต์ 16–17 (`test_discord_intelligence_suite.py` 17/17 ผ่าน)
+
+## ✅ งานก่อนหน้าในสาย v2.9.8 (แก้ปัญหา Discord ออนไลน์แต่เงียบไม่ตอบจาก HTTP 429 & Render DB Failover)
 9. **แก้ปัญหา Discord Bot ออนไลน์แต่ไม่ตอบข้อความ (`discord_bot.py`, `app.py`, `test_discord_intelligence_suite.py`):**
    - **ต้นเหตุหลักจาก Telemetry สดบน Render:** Render shared IP ชน Discord/Cloudflare `HTTPException: 429 Too Many Requests (error code: 0)` (`replies_sent: 0`, `recovery_runs: 2484`, `reconnects: 30`, `resumes: 124`) จากการที่ `recover_missed_mentions()` รันถี่ทุก 5 นาที + ทุก `on_ready`/`on_resumed`, ยิง `fetch_member` ซ้ำๆ และกวาดห้อง Log ของบอท Quark ทั้ง 10 ห้อง พอมีคนแท็กจริง `message.channel.typing()` ก็ชน 429 ล้มตั้งแต่ยังไม่ทันเรียกสมองกล แถม `_handled_message_ids` ล็อก ID ถาวรไม่ปลดล็อกเมื่อส่งไม่สำเร็จ
    - **429 Circuit Breaker & Zero-REST-Spam (`discord_bot.py`):** เพิ่ม `_is_rate_limit_error`, `_extract_retry_after`, `_note_rate_limit`, `_is_rate_limited_now`, ข้ามห้อง Log/ระบบ (`IGNORED_RECOVERY_CHANNEL_KEYWORDS`), แคช `guild.me` TTL 1 ชม., ลด history limit `80 → 25`, บังคับ cooldown ขั้นต่ำ `300s` และหยุด sweep ทันทีเมื่อโดน 429 พร้อมขยาย telemetry (`events_received`, `reply_failures`, `rate_limit_hits`, `rate_limited`, `rate_limit_cooldown_seconds`) ใน `/api/health`

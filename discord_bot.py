@@ -286,10 +286,13 @@ def add_channel_history(channel_id: int, role: str, author: str, content: str):
 ROOM_OBSERVATION_TTL = 600   # 10 นาที: ใช้สังเกตการณ์บริบทห้องโดยไม่แทรกคุยเอง
 ROOM_ACTIVE_HUMAN_WINDOW = 180  # 3 นาที: ถ้ามีหลายคนคุยกันในห้อง คิระจะไม่แทรกถ้าไม่ถูกเรียกตรง
 HUMAN_DIRECTED_COOLDOWN = 120   # 2 นาที: หากผู้ใช้เพิ่ง Reply/แท็กเพื่อนในห้อง ให้ถือว่าข้อความตามมาอาจคุยกับเพื่อนต่อ
+ACTIVE_SESSION_TTL_SECONDS = 240  # 4 นาที: หมดเวลาโหมดคุยต่อเนื่อง 1-ต่อ-1 ในห้องคุยกับบอทอัตโนมัติ
 MAX_ROOM_OBSERVATIONS = 12
 MAX_TRACKED_CHANNELS = 40
 _room_observations = {}      # channel_id -> list of {"author_id", "author", "content", "timestamp"}
 _last_bot_reply_target = {}  # channel_id -> {"author_id": int, "timestamp": float}
+_active_bot_sessions = {}    # channel_id -> {"author_id": int, "timestamp": float} (เฉพาะห้องคุยกับบอท)
+_session_interrupted_at = {} # channel_id -> float (เวลาที่มีคนอื่นแทรกกลางบทสนทนา)
 _last_human_directed_msg = {}  # (channel_id, author_id) -> float
 _channel_custom_emojis = {}  # channel_id -> dict[emoji_markup, note]
 
@@ -383,11 +386,26 @@ def prune_discord_caches(max_channels: int = MAX_TRACKED_CHANNELS) -> None:
         if now - _last_bot_reply_target[cid].get("timestamp", 0) > ROOM_OBSERVATION_TTL:
             _last_bot_reply_target.pop(cid, None)
 
+    for cid in list(_active_bot_sessions.keys()):
+        if now - _active_bot_sessions[cid].get("timestamp", 0) > ACTIVE_SESSION_TTL_SECONDS:
+            _active_bot_sessions.pop(cid, None)
+
+    for cid in list(_session_interrupted_at.keys()):
+        if now - _session_interrupted_at[cid] > ROOM_ACTIVE_HUMAN_WINDOW:
+            _session_interrupted_at.pop(cid, None)
+
     for key in list(_last_human_directed_msg.keys()):
         if now - _last_human_directed_msg[key] > HUMAN_DIRECTED_COOLDOWN:
             _last_human_directed_msg.pop(key, None)
 
-    for cache_dict in (channel_memories, _room_observations, _last_bot_reply_target, _channel_custom_emojis):
+    for cache_dict in (
+        channel_memories,
+        _room_observations,
+        _last_bot_reply_target,
+        _active_bot_sessions,
+        _session_interrupted_at,
+        _channel_custom_emojis,
+    ):
         while len(cache_dict) > max_channels:
             cache_dict.pop(next(iter(cache_dict)), None)
 
@@ -400,6 +418,9 @@ def record_room_observation(channel_id: int, author_id: int, author_name: str, c
     """บันทึกข้อความในห้องแบบเงียบๆ เพื่อแยกแยะการสนทนาระหว่างคนในห้อง และใช้อ้างอิงเมื่อถูกเรียก"""
     if not channel_id or not content:
         return
+    sess = _active_bot_sessions.get(channel_id)
+    if sess and author_id and sess.get("author_id") != author_id:
+        _clear_bot_session(channel_id, interrupted=True)
     now = time.time()
     buf = _room_observations.setdefault(channel_id, [])
     buf = [m for m in buf if now - m.get("timestamp", 0) <= ROOM_OBSERVATION_TTL]
@@ -425,6 +446,56 @@ def get_room_observations(channel_id: int) -> list:
 def _record_kira_reply_to_author(channel_id: int, author_id: int):
     if channel_id and author_id:
         _last_bot_reply_target[channel_id] = {"author_id": author_id, "timestamp": time.time()}
+
+
+def _start_or_refresh_bot_session(channel, author_id: int) -> None:
+    """เปิดหรือต่ออายุวงคุยต่อเนื่อง 1-ต่อ-1 เฉพาะในห้องคุยกับบอท (_is_kira_channel) เท่านั้น"""
+    chan_id = getattr(channel, "id", 0)
+    if not chan_id or not author_id or not _is_kira_channel(channel):
+        return
+    _active_bot_sessions[chan_id] = {"author_id": author_id, "timestamp": time.time()}
+    _session_interrupted_at.pop(chan_id, None)
+
+
+def _clear_bot_session(channel_id: int, interrupted: bool = False) -> None:
+    """ปิดวงคุยต่อเนื่อง 1-ต่อ-1 ของห้องนั้น (และติดธงถูกแทรกหากมีคนอื่นมาคั่น)"""
+    if not channel_id:
+        return
+    _active_bot_sessions.pop(channel_id, None)
+    if interrupted:
+        _session_interrupted_at[channel_id] = time.time()
+
+
+def _is_channel_interrupted(channel_id: int) -> bool:
+    ts = _session_interrupted_at.get(channel_id)
+    if not ts:
+        return False
+    if time.time() - ts > ROOM_ACTIVE_HUMAN_WINDOW:
+        _session_interrupted_at.pop(channel_id, None)
+        return False
+    return True
+
+
+def _has_active_bot_session(channel, author_id: int) -> bool:
+    """ตรวจว่าผู้ใช้นี้ยังเป็นเจ้าของวงคุยต่อเนื่องในห้องคุยกับบอทอยู่หรือไม่ (ไม่หมดเวลาและไม่มีใครแทรก)"""
+    chan_id = getattr(channel, "id", 0)
+    if not chan_id or not author_id or not _is_kira_channel(channel):
+        return False
+    sess = _active_bot_sessions.get(chan_id)
+    if not sess:
+        return False
+    now = time.time()
+    sess_ts = sess.get("timestamp", 0.0)
+    if now - sess_ts > ACTIVE_SESSION_TTL_SECONDS:
+        _active_bot_sessions.pop(chan_id, None)
+        return False
+    if sess.get("author_id") != author_id:
+        return False
+    for obs in get_room_observations(chan_id):
+        if obs.get("author_id") and obs.get("author_id") != author_id and obs.get("timestamp", 0.0) >= sess_ts:
+            _clear_bot_session(chan_id, interrupted=True)
+            return False
+    return True
 
 
 def _is_multi_human_conversation_active(channel_id: int, current_author_id: int) -> bool:
@@ -1060,6 +1131,31 @@ def _is_casual_human_banter(raw_content: str, in_kira_channel: bool = False) -> 
     return False
 
 
+_SESSION_END_TOKENS = (
+    "ไปละ", "ไปก่อนนะ", "นอนละ", "ไปนอนละ", "ฝันดี", "บาย", "บ๊ายบาย", "bye",
+    "ไม่ได้คุยกับหนู", "บอทกาก", "บอตกาก", "หยุดก่อน", "พอแล้ว",
+)
+
+_SESSION_BUDDY_TOKENS = (
+    "มึง", "กู", "เมิง", "เอ็ง", "มิง", "พวกมึง", "พวกแก", "@everyone", "@here",
+)
+
+
+def _is_session_disengage_or_empty(raw_content: str) -> bool:
+    """ตรวจจับข้อความอีโมจิเปล่า คำบอกลา หรือการหันไปแท็ก/คุยกับเพื่อนระหว่างวงคุยต่อเนื่อง"""
+    plain = _strip_discord_emojis((raw_content or "").strip())
+    if not plain:
+        return True
+    low = plain.lower()
+    if any(tok in low for tok in _SESSION_END_TOKENS):
+        return True
+    if any(tok in low for tok in _SESSION_BUDDY_TOKENS):
+        return True
+    if re.search(r'(?:^|\s)@[A-Za-z0-9_ก-๙]+', plain) and not any(k in low for k in ("@kira", "@คิระ", "@🤖kira")):
+        return True
+    return False
+
+
 def _is_addressed_to_kira(message: discord.Message) -> bool:
     """แยกแยะอย่างแม่นยำว่าข้อความนี้สื่อสารถึงคิระจริง หรือคนในห้องกำลังคุยกันเอง"""
     if message.author.bot or (bot.user and message.author.id == bot.user.id):
@@ -1087,19 +1183,30 @@ def _is_addressed_to_kira(message: discord.Message) -> bool:
     is_reply_to_bot = _is_reply_to_bot(message)
     is_prefix = content_lower.startswith(("!kira", "/kira", "!คิระ", "/คิระ"))
 
-    # 1. สัญญาณเรียกตรงชัดเจน (Mention / Reply ข้อความคิระ / Prefix คำสั่ง) -> ตอบเสมอ
+    # 1. สัญญาณเรียกตรงชัดเจน (Mention / Reply ข้อความคิระ / Prefix คำสั่ง) -> ตอบเสมอและปลดล็อกสถานะถูกแทรก
     if is_mentioned or is_role_mentioned or is_reply_to_bot or is_prefix:
+        _session_interrupted_at.pop(chan_id, None)
+        existing_sess = _active_bot_sessions.get(chan_id)
+        if existing_sess and existing_sess.get("author_id") != author_id:
+            _active_bot_sessions.pop(chan_id, None)
         return True
 
-    # 2. กันแทรกคนคุยกัน: @everyone / @here หรือกด Reply ข้อความของคนอื่น -> ห้ามแทรก
+    # 2. กันแทรกคนคุยกัน: @everyone / @here หรือกด Reply ข้อความของคนอื่น -> ห้ามแทรกและปิดวงคุยต่อเนื่องทันที
     if "@everyone" in content_lower or "@here" in content_lower:
+        if chan_id in _active_bot_sessions:
+            _clear_bot_session(chan_id, interrupted=True)
         return False
     if getattr(message, "reference", None) is not None:
         _record_human_directed_message(chan_id, author_id)
+        if chan_id in _active_bot_sessions:
+            _clear_bot_session(chan_id, interrupted=True)
         return False
 
     # 3. หากเป็นการพูด 'ถึง' คิระในบุคคลที่สามกับเพื่อนในห้อง -> ห้ามแทรก
     if _is_third_person_about_kira(content):
+        existing_sess = _active_bot_sessions.get(chan_id)
+        if existing_sess:
+            _clear_bot_session(chan_id, interrupted=(existing_sess.get("author_id") != author_id))
         return False
 
     # 4. ตรวจจับกรณีแท็กชื่อสมาชิกคนอื่นในห้อง:
@@ -1124,17 +1231,46 @@ def _is_addressed_to_kira(message: discord.Message) -> bool:
             or leading_at_other
         )
         if not starts_with_other_mention and _is_direct_vocative_call(content):
+            _session_interrupted_at.pop(chan_id, None)
+            existing_sess = _active_bot_sessions.get(chan_id)
+            if existing_sess and existing_sess.get("author_id") != author_id:
+                _active_bot_sessions.pop(chan_id, None)
             return True
         _record_human_directed_message(chan_id, author_id)
+        if chan_id in _active_bot_sessions:
+            _clear_bot_session(chan_id, interrupted=True)
         return False
 
-    # 5. เรียกชื่อคิระโดยตรงในประโยค (Vocative Call) -> ตอบ
+    # 5. เรียกชื่อคิระโดยตรงในประโยค (Vocative Call) -> ตอบและปลดล็อกสถานะถูกแทรก
     if _is_direct_vocative_call(content):
+        _session_interrupted_at.pop(chan_id, None)
+        existing_sess = _active_bot_sessions.get(chan_id)
+        if existing_sess and existing_sess.get("author_id") != author_id:
+            _active_bot_sessions.pop(chan_id, None)
         return True
 
     # 6. ห้องเฉพาะของคิระ (#kira / #bot-chat / #คุยกับบอท):
-    # ตอบเฉพาะกรณีผู้ใช้กำลังถาม/สั่งงานเดี่ยวๆ กับบอทจริง ไม่แทรกหากกำลังคุยเล่น มีหลายคนคุยกัน หรือเพิ่ง Reply หาคนอื่นในห้อง
+    # - โหมดคุยต่อเนื่อง 1-ต่อ-1: เจ้าของวงคุยเดิมตอบต่อได้โดยไม่ต้องแท็กซ้ำ จนกว่าจะมีคนแทรกหรือหมดเวลา 4 นาที
+    # - หากมีคนอื่นแทรกกลางวงคุย ให้ตัดจบทันทีและหยุดต่อบทจนกว่าจะถูกแท็กเรียกใหม่อีกครั้ง
     if _is_kira_channel(message.channel):
+        active_sess = _active_bot_sessions.get(chan_id)
+        if active_sess:
+            if time.time() - active_sess.get("timestamp", 0.0) > ACTIVE_SESSION_TTL_SECONDS:
+                _active_bot_sessions.pop(chan_id, None)
+                active_sess = None
+            elif active_sess.get("author_id") != author_id:
+                _clear_bot_session(chan_id, interrupted=True)
+                return False
+            else:
+                if _has_active_bot_session(message.channel, author_id):
+                    if _is_session_disengage_or_empty(content):
+                        if _strip_discord_emojis(content):
+                            _clear_bot_session(chan_id, interrupted=False)
+                        return False
+                    return True
+
+        if _is_channel_interrupted(chan_id):
+            return False
         if _is_casual_human_banter(content, in_kira_channel=True):
             return False
         if _recently_addressed_other_human(chan_id, author_id):
@@ -1309,6 +1445,8 @@ async def handle_kira_message(message: discord.Message, recovered: bool = False)
             message, [late_prefix + "มีประเด็นไหนให้คิระช่วยวิเคราะห์หรือสรุป บอกมาได้เลยค่ะ"]
         )
         if sent_ok:
+            if not recovered and _is_kira_channel(message.channel):
+                _start_or_refresh_bot_session(message.channel, getattr(message.author, "id", 0))
             BOT_RUNTIME["last_reply_at"] = time.time()
             BOT_RUNTIME["replies_sent"] += 1
             return True
@@ -1365,6 +1503,8 @@ async def handle_kira_message(message: discord.Message, recovered: bool = False)
             add_channel_history(message.channel.id, "user", author_display, clean_text)
             add_channel_history(message.channel.id, "assistant", "Kira", reply_text)
             _record_kira_reply_to_author(message.channel.id, getattr(message.author, "id", 0))
+            if not recovered and _is_kira_channel(message.channel):
+                _start_or_refresh_bot_session(message.channel, getattr(message.author, "id", 0))
             BOT_RUNTIME["last_reply_at"] = time.time()
             BOT_RUNTIME["replies_sent"] += 1
             return True
@@ -1568,6 +1708,7 @@ def get_bot_status() -> dict:
         "rate_limit_hits": BOT_RUNTIME.get("rate_limit_hits", 0),
         "rate_limited": is_rl,
         "rate_limit_cooldown_seconds": rl_cooldown,
+        "active_bot_sessions": len(_active_bot_sessions),
         "last_rate_limit_error": BOT_RUNTIME.get("last_rate_limit_error"),
         "last_error": BOT_RUNTIME.get("last_error"),
     }

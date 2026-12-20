@@ -60,6 +60,8 @@ class TestDiscordIntelligenceSuite(unittest.TestCase):
     def setUp(self):
         discord_bot._room_observations.clear()
         discord_bot._last_bot_reply_target.clear()
+        discord_bot._active_bot_sessions.clear()
+        discord_bot._session_interrupted_at.clear()
         discord_bot._last_human_directed_msg.clear()
         discord_bot._channel_custom_emojis.clear()
         discord_bot.channel_memories.clear()
@@ -525,6 +527,66 @@ class TestDiscordIntelligenceSuite(unittest.TestCase):
             general_ch = _make_fake_channel(9911, "general")
             msg_raw = _make_fake_message(14199, "<@1569018223154831431> ทดสอบๆ", aimee, general_ch, mentions=[])
             self.assertTrue(discord_bot._is_addressed_to_kira(msg_raw))
+
+    def test_16_bot_channel_1on1_continuation_and_interruption_reset(self):
+        """ในห้องคุยกับบอท: แท็กครั้งเดียวคุยต่อได้เรื่อยๆ พอมีคนอื่นแทรกต้องหยุดจนกว่าจะแท็กใหม่"""
+        bot_ch = _make_fake_channel(9920, "🤖﹕𓊈คุยกับบอต𓊉")
+        alice = _make_fake_user(3101, "Alice")
+        bob = _make_fake_user(3102, "Bob")
+
+        # 1) Alice explicitly tags Kira in bot channel and Kira replies -> session opens
+        m1 = _make_fake_message(15001, "ขอเมนูอาหารเย็นหน่อย", alice, bot_ch, mentions=[self.bot_user])
+        self.assertTrue(discord_bot._is_addressed_to_kira(m1))
+        discord_bot._start_or_refresh_bot_session(bot_ch, alice.id)
+
+        # 2) Alice sends short follow-ups without tagging -> accepted
+        self.assertTrue(discord_bot._is_addressed_to_kira(_make_fake_message(15002, "เอาแบบสั้นกว่านี้", alice, bot_ch)))
+        self.assertTrue(discord_bot._is_addressed_to_kira(_make_fake_message(15003, "ชอบอันที่ 2", alice, bot_ch)))
+
+        # 3) Bob interrupts mid-conversation without tagging -> rejected AND clears Alice's session
+        self.assertFalse(discord_bot._is_addressed_to_kira(_make_fake_message(15004, "แนะนำเกมหน่อย", bob, bot_ch)))
+        self.assertNotIn(bot_ch.id, discord_bot._active_bot_sessions)
+
+        # 4) Alice sends follow-up without tagging after Bob interrupted -> MUST stay silent
+        self.assertFalse(discord_bot._is_addressed_to_kira(
+            _make_fake_message(15005, "กำลังถามเรื่องเมนูอยู่ ช่วยคิดต่อหน่อย", alice, bot_ch)
+        ))
+
+        # 5) Alice explicitly tags Kira again -> re-engages and clears interruption
+        m_re = _make_fake_message(15006, "เอาใหม่ ขอเมนูผัดผักหน่อย", alice, bot_ch, mentions=[self.bot_user])
+        self.assertTrue(discord_bot._is_addressed_to_kira(m_re))
+        discord_bot._start_or_refresh_bot_session(bot_ch, alice.id)
+
+        # 6) Follow-up without tagging works again
+        self.assertTrue(discord_bot._is_addressed_to_kira(
+            _make_fake_message(15007, "ไม่ใส่กระเทียมนะ", alice, bot_ch)
+        ))
+
+    def test_17_bot_channel_session_auto_expire_and_general_channel_excluded(self):
+        """ต้องหมดเวลาอัตโนมัติ (4 นาที), ปิดเมื่อบอกลา, และห้ามเปิดในห้องทั่วไป (#general)"""
+        import time
+
+        bot_ch = _make_fake_channel(9930, "🤖﹕𓊈คุยกับบอต𓊉")
+        gen_ch = _make_fake_channel(9931, "ทั่วไป")
+        alice = _make_fake_user(3201, "Alice")
+
+        # 1) Auto-expire after ACTIVE_SESSION_TTL_SECONDS
+        discord_bot._start_or_refresh_bot_session(bot_ch, alice.id)
+        discord_bot._active_bot_sessions[bot_ch.id]["timestamp"] = time.time() - (
+            discord_bot.ACTIVE_SESSION_TTL_SECONDS + 10
+        )
+        self.assertFalse(discord_bot._is_addressed_to_kira(_make_fake_message(15101, "เอาแบบเดิม", alice, bot_ch)))
+        self.assertNotIn(bot_ch.id, discord_bot._active_bot_sessions)
+
+        # 2) General channel excluded completely
+        discord_bot._start_or_refresh_bot_session(gen_ch, alice.id)
+        self.assertNotIn(gen_ch.id, discord_bot._active_bot_sessions)
+        self.assertFalse(discord_bot._is_addressed_to_kira(_make_fake_message(15102, "เอาแบบสั้นกว่านี้", alice, gen_ch)))
+
+        # 3) Farewell/disengage clears session cleanly
+        discord_bot._start_or_refresh_bot_session(bot_ch, alice.id)
+        self.assertFalse(discord_bot._is_addressed_to_kira(_make_fake_message(15103, "ไปนอนละ ฝันดี", alice, bot_ch)))
+        self.assertNotIn(bot_ch.id, discord_bot._active_bot_sessions)
 
 
 if __name__ == "__main__":
