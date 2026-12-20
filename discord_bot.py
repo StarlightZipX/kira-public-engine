@@ -844,12 +844,19 @@ BOT_RUNTIME = {
     "ready_at": None,
     "last_message_at": None,
     "last_reply_at": None,
+    "last_disconnect_at": None,
+    "last_recovery_at": None,
     "last_error": None,
+    "last_rate_limit_error": None,
+    "events_received": 0,
     "replies_sent": 0,
+    "reply_failures": 0,
     "recovered_mentions": 0,
     "reconnects": 0,
     "resumes": 0,
     "recovery_runs": 0,
+    "rate_limit_hits": 0,
+    "rate_limited_until": None,
     "supervisor_alive": False,
     "gateway_state": "initializing",
 }
@@ -859,16 +866,84 @@ QUERY_TIMEOUT_SECONDS = 70
 # ช่วงเวลาย้อนหลังที่ใช้ตามตอบข้อความที่พลาดไปตอนเซิร์ฟเวอร์รีสตาร์ต/หลับ (1 ชั่วโมง)
 MISSED_MENTION_WINDOW_SECONDS = 60 * 60
 MAX_RECOVERIES_PER_CHANNEL = 5
+MIN_RECOVERY_INTERVAL_SECONDS = 300
+GUILD_ME_CACHE_TTL_SECONDS = 3600
 
 _handled_message_ids = set()
 _recovery_lock = asyncio.Lock()
+_guild_me_cache: dict = {}
+_last_recovery_started_at: float = 0.0
+
+
+def _extract_retry_after(exc: Exception, default: float = 30.0) -> float:
+    """อ่านค่า Retry-After จาก exception หรือ HTTP headers โดยจำกัดช่วงที่ [2.0, 300.0] วินาที"""
+    val = getattr(exc, "retry_after", None)
+    if val is None:
+        resp = getattr(exc, "response", None)
+        headers = getattr(resp, "headers", None) if resp is not None else None
+        if headers:
+            raw_hdr = headers.get("Retry-After") or headers.get("retry-after")
+            if raw_hdr is not None:
+                val = raw_hdr
+    try:
+        parsed = float(val) if val is not None else float(default)
+        if parsed != parsed or parsed == float("inf"):
+            parsed = float(default)
+    except (TypeError, ValueError):
+        parsed = float(default)
+    return max(2.0, min(parsed, 300.0))
+
+
+def _is_rate_limit_error(exc: Exception) -> bool:
+    """ตรวจจับ HTTP 429 / Global Rate Limit จาก Discord หรือ Cloudflare"""
+    if exc is None:
+        return False
+    status = getattr(exc, "status", None)
+    if status == 429:
+        return True
+    msg = str(exc).lower()
+    return "429" in msg or "rate limit" in msg or "too many requests" in msg
+
+
+def _note_rate_limit(exc: Exception, min_cooldown: float = 45.0) -> float:
+    """บันทึกเหตุการณ์ 429 และเปิด Circuit Breaker ชั่วคราวเพื่อไม่ให้ยิง API ซ้ำเติม IP"""
+    BOT_RUNTIME["rate_limit_hits"] = int(BOT_RUNTIME.get("rate_limit_hits", 0)) + 1
+    cooldown = max(float(min_cooldown), _extract_retry_after(exc, default=min_cooldown))
+    cooldown = min(cooldown, 300.0)
+    now = time.time()
+    prev_until = BOT_RUNTIME.get("rate_limited_until") or 0.0
+    BOT_RUNTIME["rate_limited_until"] = max(prev_until, now + cooldown)
+    BOT_RUNTIME["last_rate_limit_error"] = str(exc)[:180]
+    BOT_RUNTIME["last_error"] = f"{type(exc).__name__}: {str(exc)[:150]}"
+    return cooldown
+
+
+def _is_rate_limited_now() -> bool:
+    until = BOT_RUNTIME.get("rate_limited_until")
+    return bool(until and time.time() < until)
+
 
 KIRA_CHANNEL_KEYWORDS = ["kira", "คิระ", "คุยกับบอท", "คุยกับบอต", "bot-chat"]
+IGNORED_RECOVERY_CHANNEL_KEYWORDS = (
+    "modlog", "mod-log", "audit", "log", "member", "messages", "voice",
+    "action", "file", "server", "role", "channel", "quark", "welcome",
+    "announce", "rule", "ประกาศ", "กฎ", "บันทึก",
+)
 
 
 def _is_kira_channel(channel) -> bool:
     name = getattr(channel, "name", None)
     return bool(name) and any(k in name.lower() for k in KIRA_CHANNEL_KEYWORDS)
+
+
+def _is_ignored_log_channel(channel) -> bool:
+    """ข้ามช่อง Log/ระบบ/บอทอื่นเพื่อไม่ให้ recover_missed_mentions ยิง REST API ฟุ่มเฟือย"""
+    if _is_kira_channel(channel):
+        return False
+    name = (getattr(channel, "name", None) or "").lower()
+    if not name:
+        return False
+    return any(k in name for k in IGNORED_RECOVERY_CHANNEL_KEYWORDS)
 
 
 def _is_bot_role_mentioned(message: discord.Message) -> bool:
@@ -946,7 +1021,14 @@ _QUESTION_OR_TASK_TOKENS = (
 )
 
 
-def _is_casual_human_banter(raw_content: str) -> bool:
+_DIRECT_BOT_PING_TOKENS = (
+    "สวัสดี", "หวัดดี", "ดีจ้า", "ดีครับ", "ดีค่ะ", "ฮัลโหล",
+    "ทดสอบ", "เทส", "อยู่ไหม", "อยู่มั้ย", "หลับหรอ", "หลับเหรอ",
+    "ว่าไง", "hello", "hi", "hey", "ping", "test",
+)
+
+
+def _is_casual_human_banter(raw_content: str, in_kira_channel: bool = False) -> bool:
     """ตรวจจับบทสนทนาเล่นระหว่างคนในกลุ่ม เพื่อไม่ให้บอทแทรกเมื่อไม่มีการเรียกตรง"""
     txt = (raw_content or "").strip()
     if not txt:
@@ -966,6 +1048,9 @@ def _is_casual_human_banter(raw_content: str) -> bool:
     # การพิมพ์ @แท็กชื่อคนอื่นในข้อความ
     if re.search(r'(?:^|\s)@[A-Za-z0-9_ก-๙]+', plain) and not any(k in low for k in ("@kira", "@คิระ", "@🤖kira")):
         return True
+    # ในห้องคุยกับบอตโดยตรง อนุญาตคำทักทาย/ทดสอบสั้นๆ ได้
+    if in_kira_channel and any(tok in low for tok in _DIRECT_BOT_PING_TOKENS):
+        return False
     # ข้อความสั้นๆ ที่ไม่มีโครงสร้างคำถามหรือคำสั่ง
     if len(plain) < 12 and not any(q in low for q in _QUESTION_OR_TASK_TOKENS):
         return True
@@ -991,7 +1076,13 @@ def _is_addressed_to_kira(message: discord.Message) -> bool:
     author_id = getattr(message.author, "id", 0)
 
     mentions = getattr(message, "mentions", None)
-    is_mentioned = bot.user is not None and isinstance(mentions, (list, tuple, set)) and bot.user in mentions
+    raw_bot_mentioned = bool(
+        bot_id is not None and (f"<@{bot_id}>" in content or f"<@!{bot_id}>" in content)
+    )
+    is_mentioned = (
+        (bot.user is not None and isinstance(mentions, (list, tuple, set)) and bot.user in mentions)
+        or raw_bot_mentioned
+    )
     is_role_mentioned = _is_bot_role_mentioned(message)
     is_reply_to_bot = _is_reply_to_bot(message)
     is_prefix = content_lower.startswith(("!kira", "/kira", "!คิระ", "/คิระ"))
@@ -1044,7 +1135,7 @@ def _is_addressed_to_kira(message: discord.Message) -> bool:
     # 6. ห้องเฉพาะของคิระ (#kira / #bot-chat / #คุยกับบอท):
     # ตอบเฉพาะกรณีผู้ใช้กำลังถาม/สั่งงานเดี่ยวๆ กับบอทจริง ไม่แทรกหากกำลังคุยเล่น มีหลายคนคุยกัน หรือเพิ่ง Reply หาคนอื่นในห้อง
     if _is_kira_channel(message.channel):
-        if _is_casual_human_banter(content):
+        if _is_casual_human_banter(content, in_kira_channel=True):
             return False
         if _recently_addressed_other_human(chan_id, author_id):
             return False
@@ -1097,10 +1188,83 @@ def _mark_handled(message_id: int) -> bool:
     return True
 
 
-async def handle_kira_message(message: discord.Message, recovered: bool = False):
-    """ประมวลผลและตอบกลับข้อความที่ส่งถึงคิระ — ใช้ร่วมกันทั้งข้อความสดและข้อความที่ตามตอบย้อนหลัง"""
-    if not _mark_handled(message.id):
+async def _safe_send_typing(channel) -> None:
+    """ส่ง typing indicator แบบ best-effort — ถ้าโดน 429/403/5xx ต้องไม่ทำให้การตอบพัง"""
+    if _is_rate_limited_now():
         return
+    typing_fn = getattr(channel, "typing", None)
+    if not callable(typing_fn):
+        return
+    try:
+        ctx = typing_fn()
+        if hasattr(ctx, "__await__"):
+            await ctx
+        elif hasattr(ctx, "__aenter__"):
+            async with ctx:
+                await asyncio.sleep(0)
+    except Exception as te:
+        if _is_rate_limit_error(te):
+            _note_rate_limit(te, min_cooldown=60.0)
+        print(f"ℹ️ [Kira Discord] ข้าม typing indicator ชั่วคราว: {type(te).__name__}")
+
+
+async def _safe_discord_send(message: discord.Message, chunks: list, max_attempts: int = 3) -> bool:
+    """ส่งข้อความตอบกลับพร้อม Retry-After สำหรับ 429/5xx และ fallback จาก reply -> channel.send"""
+    if not chunks:
+        return False
+    for i, chunk in enumerate(chunks):
+        sent_chunk = False
+        for attempt in range(1, max_attempts + 1):
+            try:
+                if i == 0:
+                    await message.reply(chunk)
+                else:
+                    await message.channel.send(chunk)
+                sent_chunk = True
+                break
+            except Exception as e:
+                if _is_rate_limit_error(e):
+                    wait_sec = _note_rate_limit(e, min_cooldown=15.0)
+                    print(f"⚠️ [Kira Discord] ส่งข้อความชน 429 (ครั้งที่ {attempt}/{max_attempts}) รอ {min(wait_sec, 12.0):.1f}s")
+                    if attempt < max_attempts:
+                        await asyncio.sleep(min(wait_sec, 12.0))
+                        continue
+                    return False
+
+                status = getattr(e, "status", None)
+                if i == 0 and isinstance(e, discord.HTTPException) and status is not None and 400 <= status < 500:
+                    # กรณีข้อความต้นทางถูกลบหรือไม่รองรับ reply reference ให้ลองส่งตรงเข้าห้องแทน
+                    try:
+                        await message.channel.send(chunk)
+                        sent_chunk = True
+                        break
+                    except Exception as send_err:
+                        if _is_rate_limit_error(send_err):
+                            wait_sec = _note_rate_limit(send_err, min_cooldown=15.0)
+                            if attempt < max_attempts:
+                                await asyncio.sleep(min(wait_sec, 12.0))
+                                continue
+                        BOT_RUNTIME["last_error"] = f"{type(send_err).__name__}: {str(send_err)[:150]}"
+                        return False
+
+                if isinstance(e, discord.HTTPException) and status is not None and status >= 500 and attempt < max_attempts:
+                    await asyncio.sleep(2.0 * attempt)
+                    continue
+
+                BOT_RUNTIME["last_error"] = f"{type(e).__name__}: {str(e)[:150]}"
+                print(f"⚠️ [Kira Discord] ส่งข้อความล้มเหลว: {type(e).__name__}: {e}")
+                return False
+
+        if not sent_chunk:
+            return False
+    return True
+
+
+async def handle_kira_message(message: discord.Message, recovered: bool = False) -> bool:
+    """ประมวลผลและตอบกลับข้อความที่ส่งถึงคิระ — ใช้ร่วมกันทั้งข้อความสดและข้อความที่ตามตอบย้อนหลัง
+    คืนค่า True เมื่อส่งคำตอบสำเร็จ, False เมื่อส่งไม่สำเร็จ (พร้อมปลดล็อก message_id เพื่อให้ลองใหม่ได้)"""
+    if not _mark_handled(message.id):
+        return False
     BOT_RUNTIME["last_message_at"] = time.time()
     is_dm = isinstance(message.channel, discord.DMChannel)
 
@@ -1119,115 +1283,159 @@ async def handle_kira_message(message: discord.Message, recovered: bool = False)
                 if att.url:
                     image_urls.append(att.url)
 
-    # หากผู้ใช้ Reply ข้อความที่มีรูปภาพ ให้ดึงรูปจากข้อความต้นทางมาวิเคราะห์ด้วย
-    if not image_urls and message.reference and message.reference.message_id:
+    # หากผู้ใช้ Reply ข้อความที่มีรูปภาพ ให้ดึงรูปจากข้อความต้นทางมาวิเคราะห์ด้วย (ข้ามเมื่อติด 429)
+    ref_msg = None
+    if message.reference and message.reference.message_id and not _is_rate_limited_now():
         try:
             ref_msg = await message.channel.fetch_message(message.reference.message_id)
-            if ref_msg and ref_msg.attachments:
-                for att in ref_msg.attachments:
-                    c_type = getattr(att, "content_type", "") or ""
-                    fname = getattr(att, "filename", "") or ""
-                    if c_type.startswith("image/") or any(fname.lower().endswith(ext) for ext in [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"]):
-                        if att.url:
-                            image_urls.append(att.url)
-        except Exception:
-            pass
+        except Exception as re_err:
+            if _is_rate_limit_error(re_err):
+                _note_rate_limit(re_err, min_cooldown=60.0)
+            ref_msg = None
+
+    if not image_urls and ref_msg and ref_msg.attachments:
+        for att in ref_msg.attachments:
+            c_type = getattr(att, "content_type", "") or ""
+            fname = getattr(att, "filename", "") or ""
+            if c_type.startswith("image/") or any(fname.lower().endswith(ext) for ext in [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"]):
+                if att.url:
+                    image_urls.append(att.url)
 
     # หากส่งรูปมาอย่างเดียวโดยไม่มีข้อความ ให้ตั้งโจทย์วิเคราะห์ภาพอัตโนมัติ
     if not clean_text and image_urls:
         clean_text = "ช่วยดูและวิเคราะห์รูปภาพนี้ให้หน่อยค่ะ ว่าคือภาพอะไร มีรายละเอียด ข้อความ หรือจุดสำคัญอะไรบ้าง"
     elif not clean_text:
-        await message.reply(late_prefix + "มีประเด็นไหนให้คิระช่วยวิเคราะห์หรือสรุป บอกมาได้เลยค่ะ")
-        BOT_RUNTIME["last_reply_at"] = time.time()
-        BOT_RUNTIME["replies_sent"] += 1
-        return
+        sent_ok = await _safe_discord_send(
+            message, [late_prefix + "มีประเด็นไหนให้คิระช่วยวิเคราะห์หรือสรุป บอกมาได้เลยค่ะ"]
+        )
+        if sent_ok:
+            BOT_RUNTIME["last_reply_at"] = time.time()
+            BOT_RUNTIME["replies_sent"] += 1
+            return True
+        BOT_RUNTIME["reply_failures"] = int(BOT_RUNTIME.get("reply_failures", 0)) + 1
+        _handled_message_ids.discard(message.id)
+        return False
 
     try:
         # ตรวจสอบว่ามีการ Reply ข้อความก่อนหน้าหรือไม่ (เก็บได้สูงสุด 900 ตัวอักษรเพื่อไม่ให้เสียบริบทเชิงลึก)
         reply_context = ""
-        if message.reference and message.reference.message_id:
-            try:
-                ref_msg = await message.channel.fetch_message(message.reference.message_id)
-                if ref_msg and ref_msg.clean_content:
-                    ref_author = ref_msg.author.display_name or ref_msg.author.name
-                    reply_context = f"[กำลังตอบกลับข้อความของ {ref_author}: \"{ref_msg.clean_content[:900]}\"]\n"
-            except Exception:
-                pass
+        if ref_msg and getattr(ref_msg, "clean_content", None):
+            ref_author = ref_msg.author.display_name or ref_msg.author.name
+            reply_context = f"[กำลังตอบกลับข้อความของ {ref_author}: \"{ref_msg.clean_content[:900]}\"]\n"
 
         author_display = message.author.display_name or message.author.name
         guild_obj = getattr(message, "guild", None)
         guild_emojis = [str(em) for em in (getattr(guild_obj, "emojis", None) or [])[:40]] if guild_obj else []
-        async with message.channel.typing():
-            try:
-                raw_reply_text = await asyncio.wait_for(
-                    query_kira_engine(
-                        clean_text,
-                        author_display,
-                        channel_id=message.channel.id,
-                        reply_context=reply_context,
-                        is_dm=is_dm,
-                        image_urls=image_urls,
-                        author_id=getattr(message.author, "id", 0),
-                        guild_emojis=guild_emojis,
-                    ),
-                    timeout=QUERY_TIMEOUT_SECONDS
-                )
-            except asyncio.TimeoutError:
-                print(f"⏱️ [Kira Discord] ประมวลผลเกิน {QUERY_TIMEOUT_SECONDS} วินาที → ตอบกลับแบบสำรองทันที")
-                BOT_RUNTIME["last_error"] = f"query timeout ({QUERY_TIMEOUT_SECONDS}s)"
-                raw_reply_text = (
-                    "ตอนนี้สมองหนูประมวลผลช้ากว่าปกตินิดนึงค่ะ 😵‍💫 "
-                    "ไม่ได้เมินใครแน่นอน รบกวนพิมพ์ถามซ้ำอีกรอบได้เลยนะคะ"
-                )
 
-            reply_text = clean_discord_reply(raw_reply_text, clean_text)
-            if is_refusal_text(reply_text):
-                reply_text = get_in_character_social_fallback(clean_text)
-            reply_text = late_prefix + reply_text
+        # ส่ง typing แบบ best-effort (ถ้าโดน 429 จะข้ามไปเลย ไม่ทำให้การตอบล้ม!)
+        await _safe_send_typing(message.channel)
 
-            # บันทึกความจำบทสนทนาในช่อง + ผู้ใช้ล่าสุดที่คิระคุยด้วย
+        try:
+            raw_reply_text = await asyncio.wait_for(
+                query_kira_engine(
+                    clean_text,
+                    author_display,
+                    channel_id=message.channel.id,
+                    reply_context=reply_context,
+                    is_dm=is_dm,
+                    image_urls=image_urls,
+                    author_id=getattr(message.author, "id", 0),
+                    guild_emojis=guild_emojis,
+                ),
+                timeout=QUERY_TIMEOUT_SECONDS
+            )
+        except asyncio.TimeoutError:
+            print(f"⏱️ [Kira Discord] ประมวลผลเกิน {QUERY_TIMEOUT_SECONDS} วินาที → ตอบกลับแบบสำรองทันที")
+            BOT_RUNTIME["last_error"] = f"query timeout ({QUERY_TIMEOUT_SECONDS}s)"
+            raw_reply_text = (
+                "ตอนนี้สมองหนูประมวลผลช้ากว่าปกตินิดนึงค่ะ 😵‍💫 "
+                "ไม่ได้เมินใครแน่นอน รบกวนพิมพ์ถามซ้ำอีกรอบได้เลยนะคะ"
+            )
+
+        reply_text = clean_discord_reply(raw_reply_text, clean_text)
+        if is_refusal_text(reply_text):
+            reply_text = get_in_character_social_fallback(clean_text)
+        reply_text = late_prefix + reply_text
+
+        # ตัดข้อความถ้าเกิน 2000 ตัวอักษร แล้วส่งผ่าน resilient sender
+        chunks = chunk_discord_message(reply_text)
+        sent_ok = await _safe_discord_send(message, chunks)
+        if sent_ok:
+            # บันทึกความจำบทสนทนาในช่อง + ผู้ใช้ล่าสุดที่คิระคุยด้วยเฉพาะเมื่อส่งสำเร็จจริง
             add_channel_history(message.channel.id, "user", author_display, clean_text)
             add_channel_history(message.channel.id, "assistant", "Kira", reply_text)
             _record_kira_reply_to_author(message.channel.id, getattr(message.author, "id", 0))
-
-            # ตัดข้อความถ้าเกิน 2000 ตัวอักษร
-            chunks = chunk_discord_message(reply_text)
-            for i, chunk in enumerate(chunks):
-                if i == 0:
-                    await message.reply(chunk)
-                else:
-                    await message.channel.send(chunk)
             BOT_RUNTIME["last_reply_at"] = time.time()
             BOT_RUNTIME["replies_sent"] += 1
+            return True
+
+        BOT_RUNTIME["reply_failures"] = int(BOT_RUNTIME.get("reply_failures", 0)) + 1
+        _handled_message_ids.discard(message.id)
+        return False
     except Exception as e:
         import traceback
         traceback.print_exc()
-        BOT_RUNTIME["last_error"] = f"{type(e).__name__}: {str(e)[:150]}"
-        try:
-            await message.reply("ขออภัยนะคะ สัญญาณประมวลผลของคิระสะดุดเล็กน้อย รบกวนลองส่งใหม่อีกครั้งได้เลยนะคะ")
-        except Exception:
-            pass
+        if _is_rate_limit_error(e):
+            _note_rate_limit(e, min_cooldown=45.0)
+        else:
+            BOT_RUNTIME["last_error"] = f"{type(e).__name__}: {str(e)[:150]}"
+        fallback_ok = False
+        if not _is_rate_limited_now():
+            fallback_ok = await _safe_discord_send(
+                message,
+                ["ขออภัยนะคะ สัญญาณประมวลผลของคิระสะดุดเล็กน้อย รบกวนลองส่งใหม่อีกครั้งได้เลยนะคะ"],
+                max_attempts=1,
+            )
+        if not fallback_ok:
+            BOT_RUNTIME["reply_failures"] = int(BOT_RUNTIME.get("reply_failures", 0)) + 1
+            _handled_message_ids.discard(message.id)
+        return fallback_ok
 
 
-async def recover_missed_mentions():
+async def recover_missed_mentions(force: bool = False):
     """ตามตอบข้อความที่เรียกหาคิระในช่วงที่บอทออฟไลน์ (เซิร์ฟเวอร์รีสตาร์ต/Deploy/หลับ/Gateway หลุด)
-    Discord ไม่ส่งข้อความย้อนหลังให้บอทที่ต่อเข้ามาใหม่ จึงต้องไล่อ่านประวัติทั้งห้องแชตและ Thread เอง"""
+    จำกัด REST calls เพื่อป้องกัน Discord/Cloudflare 429: ข้ามช่อง Log, แคช guild.me, และหยุดทันทีเมื่อโดน 429"""
+    global _last_recovery_started_at
     if _recovery_lock.locked() or bot.is_closed() or not bot.user:
         return
+    if _is_rate_limited_now():
+        return
+    now_ts = time.time()
+    if not force and _last_recovery_started_at and (now_ts - _last_recovery_started_at) < MIN_RECOVERY_INTERVAL_SECONDS:
+        return
+
     async with _recovery_lock:
         from datetime import timedelta
+        if _is_rate_limited_now():
+            return
+        _last_recovery_started_at = time.time()
         BOT_RUNTIME["recovery_runs"] += 1
-        BOT_RUNTIME["last_recovery_at"] = time.time()
+        BOT_RUNTIME["last_recovery_at"] = _last_recovery_started_at
         now = discord.utils.utcnow()
         cutoff = now - timedelta(seconds=MISSED_MENTION_WINDOW_SECONDS)
         total = 0
         for guild in list(bot.guilds):
+            if _is_rate_limited_now():
+                return
+            guild_id = getattr(guild, "id", None)
             me = guild.me
-            if me is None and bot.user:
+            if me is None and guild_id is not None:
+                cached = _guild_me_cache.get(guild_id)
+                if cached and (time.time() - cached[1]) < GUILD_ME_CACHE_TTL_SECONDS:
+                    me = cached[0]
+            if me is None and bot.user and not _is_rate_limited_now():
                 try:
                     me = await guild.fetch_member(bot.user.id)
-                except Exception:
+                    if me is not None and guild_id is not None:
+                        _guild_me_cache[guild_id] = (me, time.time())
+                except Exception as fe:
+                    if _is_rate_limit_error(fe):
+                        _note_rate_limit(fe, min_cooldown=180.0)
+                        print(f"⚠️ [Kira Discord] หยุด recovery sweep ชั่วคราวเนื่องจาก 429 ตอน fetch_member: {fe}")
+                        return
                     me = None
+            elif me is not None and guild_id is not None:
+                _guild_me_cache[guild_id] = (me, time.time())
             if me is None:
                 continue
 
@@ -1242,6 +1450,10 @@ async def recover_missed_mentions():
                 channels.append(ch)
 
             for channel in channels:
+                if _is_rate_limited_now():
+                    return
+                if _is_ignored_log_channel(channel):
+                    continue
                 try:
                     # คัดกรองแบบไม่ต้องยิง API: ข้ามช่องที่ไม่มีข้อความใหม่ในช่วงเวลาที่กำหนด
                     if channel.last_message_id:
@@ -1255,8 +1467,9 @@ async def recover_missed_mentions():
                     if not (perms.read_messages and perms.read_message_history and can_send):
                         continue
 
-                    # ดึง 80 ข้อความล่าสุดก่อน แล้วเรียงเก่า->ใหม่ เพื่อไม่พลาดข้อความใหม่สุดในห้องที่คุยถี่
-                    history = [m async for m in channel.history(limit=80, after=cutoff, oldest_first=False)]
+                    # หน่วงจังหวะเล็กน้อยและลด limit เหลือ 25 เพื่อไม่ยิง REST burst
+                    await asyncio.sleep(0.35)
+                    history = [m async for m in channel.history(limit=25, after=cutoff, oldest_first=False)]
                     history.reverse()
 
                     # ข้อความที่คิระตอบไปแล้ว (ดูทั้งจาก reference และข้อความที่คิระส่งต่อท้ายโดยตรง)
@@ -1277,11 +1490,13 @@ async def recover_missed_mentions():
                             continue
                         if not _is_addressed_to_kira(m):
                             continue
-                        # ตามตอบเฉพาะข้อความที่แท็ก/ตอบกลับ/เรียกหาคิระชัดเจน (ใช้ logic เดียวกับ _is_direct_vocative_call กันแทรก)
                         content_raw = m.content or ""
                         content_lower = content_raw.lower()
+                        bot_id = getattr(bot.user, "id", None) if bot.user else None
+                        raw_bot_ping = bool(bot_id is not None and (f"<@{bot_id}>" in content_raw or f"<@!{bot_id}>" in content_raw))
                         is_direct_ping = (
                             (bot.user and bot.user in (getattr(m, "mentions", None) or []))
+                            or raw_bot_ping
                             or _is_bot_role_mentioned(m)
                             or _is_reply_to_bot(m)
                             or content_lower.startswith(("!kira", "/kira", "!คิระ", "/คิระ"))
@@ -1292,12 +1507,19 @@ async def recover_missed_mentions():
 
                     for m in pending[-MAX_RECOVERIES_PER_CHANNEL:]:
                         print(f"📬 [Kira Discord] ตามตอบข้อความที่พลาดไป #{getattr(channel, 'name', 'thread')}: {m.content[:60]}")
-                        await handle_kira_message(m, recovered=True)
-                        total += 1
-                        BOT_RUNTIME["recovered_mentions"] += 1
+                        sent = await handle_kira_message(m, recovered=True)
+                        if sent:
+                            total += 1
+                            BOT_RUNTIME["recovered_mentions"] += 1
+                        if _is_rate_limited_now():
+                            return
                 except discord.Forbidden:
                     continue
                 except Exception as e:
+                    if _is_rate_limit_error(e):
+                        _note_rate_limit(e, min_cooldown=180.0)
+                        print(f"⚠️ [Kira Discord] หยุด recovery sweep ทันทีเนื่องจาก 429 ใน #{getattr(channel, 'name', '?')}")
+                        return
                     print(f"⚠️ [Kira Discord] ตามตอบย้อนหลังใน #{getattr(channel, 'name', '?')} ล้มเหลว: {e}")
         if total:
             print(f"✅ [Kira Discord] ตามตอบข้อความที่พลาดไปแล้ว {total} ข้อความ")
@@ -1321,6 +1543,11 @@ def get_bot_status() -> dict:
     else:
         gateway_state = "offline"
 
+    rl_until = BOT_RUNTIME.get("rate_limited_until")
+    now = time.time()
+    is_rl = bool(rl_until and rl_until > now)
+    rl_cooldown = round(rl_until - now, 1) if is_rl else 0.0
+
     return {
         "online": ready,
         "gateway_state": gateway_state,
@@ -1331,11 +1558,17 @@ def get_bot_status() -> dict:
         "last_message_seconds_ago": _ago(BOT_RUNTIME.get("last_message_at")),
         "last_reply_seconds_ago": _ago(BOT_RUNTIME.get("last_reply_at")),
         "last_recovery_seconds_ago": _ago(BOT_RUNTIME.get("last_recovery_at")),
+        "events_received": BOT_RUNTIME.get("events_received", 0),
         "replies_sent": BOT_RUNTIME.get("replies_sent", 0),
+        "reply_failures": BOT_RUNTIME.get("reply_failures", 0),
         "recovered_mentions": BOT_RUNTIME.get("recovered_mentions", 0),
         "recovery_runs": BOT_RUNTIME.get("recovery_runs", 0),
         "reconnects": BOT_RUNTIME.get("reconnects", 0),
         "resumes": BOT_RUNTIME.get("resumes", 0),
+        "rate_limit_hits": BOT_RUNTIME.get("rate_limit_hits", 0),
+        "rate_limited": is_rl,
+        "rate_limit_cooldown_seconds": rl_cooldown,
+        "last_rate_limit_error": BOT_RUNTIME.get("last_rate_limit_error"),
         "last_error": BOT_RUNTIME.get("last_error"),
     }
 
@@ -1346,7 +1579,8 @@ def _register_bot_handlers(client: commands.Bot):
     @client.event
     async def on_ready():
         BOT_RUNTIME["ready_at"] = time.time()
-        BOT_RUNTIME["last_error"] = None
+        if not _is_rate_limited_now():
+            BOT_RUNTIME["last_error"] = None
         print("=" * 60)
         print("🌸 [KIRA AI DISCORD BOT IS ONLINE!]")
         if client.user:
@@ -1354,26 +1588,34 @@ def _register_bot_handlers(client: commands.Bot):
         print(f"🌐 ประจำการอยู่ในเซิร์ฟเวอร์: {len(client.guilds)} เซิร์ฟเวอร์")
         print("=" * 60)
 
-        # ตั้งสถานะ Activity ใน Discord
-        bot_name = client.user.name if client.user else "Kira"
-        activity = discord.Activity(
-            type=discord.ActivityType.watching,
-            name=f"ดูแลเพื่อนๆ ของบอส 💜 | @{bot_name}"
-        )
-        try:
-            await client.change_presence(status=discord.Status.online, activity=activity)
-        except Exception as e:
-            print("⚠️ [Kira Discord] ตั้งสถานะไม่สำเร็จ:", e)
+        # ตั้งสถานะ Activity ใน Discord (ข้ามหากอยู่ในช่วง 429 cooldown)
+        if not _is_rate_limited_now():
+            bot_name = client.user.name if client.user else "Kira"
+            activity = discord.Activity(
+                type=discord.ActivityType.watching,
+                name=f"ดูแลเพื่อนๆ ของบอส 💜 | @{bot_name}"
+            )
+            try:
+                await client.change_presence(status=discord.Status.online, activity=activity)
+            except Exception as e:
+                if _is_rate_limit_error(e):
+                    _note_rate_limit(e, min_cooldown=60.0)
+                print("⚠️ [Kira Discord] ตั้งสถานะไม่สำเร็จ:", e)
 
-        # ตามตอบข้อความที่พลาดไปตอนออฟไลน์ (ทำงานเบื้องหลัง ไม่บล็อกการรับข้อความใหม่)
-        asyncio.create_task(recover_missed_mentions())
+        # ตามตอบข้อความที่พลาดไปตอนออฟไลน์ (มี cooldown และ rate-limit guard ป้องกัน REST spam)
+        if not _is_rate_limited_now():
+            asyncio.create_task(recover_missed_mentions())
 
     @client.event
     async def on_resumed():
-        BOT_RUNTIME["ready_at"] = time.time()
+        now_ts = time.time()
+        disc_ts = BOT_RUNTIME.get("last_disconnect_at")
+        BOT_RUNTIME["ready_at"] = now_ts
         BOT_RUNTIME["resumes"] += 1
         print(f"🔄 [Kira Discord] Gateway Session Resumed (ครั้งที่ {BOT_RUNTIME['resumes']})")
-        asyncio.create_task(recover_missed_mentions())
+        # กวาดเช็กเฉพาะเมื่อหลุดจริง >= 10 วินาที และไม่ติด 429 cooldown
+        if disc_ts is not None and (now_ts - disc_ts) >= 10 and not _is_rate_limited_now():
+            asyncio.create_task(recover_missed_mentions())
 
     @client.event
     async def on_disconnect():
@@ -1385,6 +1627,7 @@ def _register_bot_handlers(client: commands.Bot):
         # ไม่ตอบข้อความตัวเอง หรือข้อความจากบอทตัวอื่น
         if (client.user and message.author == client.user) or message.author.bot:
             return
+        BOT_RUNTIME["events_received"] = int(BOT_RUNTIME.get("events_received", 0)) + 1
 
         # ถ้าไม่ใช่ข้อความที่เรียกหาคิระ ให้เก็บเป็นบริบทห้องเงียบๆ เพื่อแยกแยะบทสนทนาของคนในกลุ่มและใช้อ้างอิงเมื่อถูกแท็กเรียก
         if not _is_addressed_to_kira(message):

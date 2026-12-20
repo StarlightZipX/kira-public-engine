@@ -224,13 +224,21 @@ else:
 # In-memory CSRF State Store with TTL
 oauth_states = {} # state -> timestamp
 
+import sqlite3
+import threading
+
 DATABASE_URL = os.environ.get("DATABASE_URL")
 USE_POSTGRES = DATABASE_URL is not None
 
 if USE_POSTGRES:
     import psycopg2
-else:
-    import sqlite3
+
+_PG_FAILOVER_UNTIL = 0.0
+_PG_FAILOVER_LAST_LOG = 0.0
+_SQLITE_FALLBACK_ACTIVE = False
+_SQLITE_FALLBACK_READY = False
+_SQLITE_FALLBACK_LOCK = threading.Lock()
+_DB_FALLBACK_TLS = threading.local()
 
 app = FastAPI()
 
@@ -262,8 +270,8 @@ async def _run_discord_bot_supervisor(token: str):
 
                 if is_ready and not bad_latency:
                     unhealthy_since = None
-                    # กวาดเช็กข้อความที่อาจตกหล่นเป็นระยะทุก 5 นาที
-                    if loop_now - last_sweep_at >= 300:
+                    # กวาดเช็กข้อความที่อาจตกหล่นเป็นระยะทุก 30 นาที (และข้ามหากติด 429 cooldown)
+                    if loop_now - last_sweep_at >= 1800 and not discord_bot._is_rate_limited_now():
                         last_sweep_at = loop_now
                         await discord_bot.recover_missed_mentions()
                 else:
@@ -298,12 +306,19 @@ async def _run_discord_bot_supervisor(token: str):
                 print("🛑 [Render Cloud] ปิดการทำงาน Discord Bot Daemon")
                 break
             except Exception as e:
-                discord_bot.BOT_RUNTIME["last_error"] = str(e)[:200]
                 if asyncio.get_running_loop().time() - attempt_started >= 120:
                     backoff = 5
-                print(f"⚠️ [Render Cloud] Discord Bot ขัดข้อง ({e}) กำลัง Reconnect ใน {backoff} วินาที...")
-                await asyncio.sleep(backoff)
-                backoff = min(backoff * 2, 60)
+                if discord_bot._is_rate_limit_error(e):
+                    rl_wait = discord_bot._note_rate_limit(e, min_cooldown=90.0)
+                    sleep_for = min(max(float(backoff), float(rl_wait), 90.0), 300.0)
+                    print(f"⚠️ [Render Cloud] Discord Bot ชน 429 Rate Limit ({e}) พักเชื่อมต่อ {sleep_for:.0f} วินาที...")
+                    await asyncio.sleep(sleep_for)
+                    backoff = min(max(backoff * 2, 60), 300)
+                else:
+                    discord_bot.BOT_RUNTIME["last_error"] = str(e)[:200]
+                    print(f"⚠️ [Render Cloud] Discord Bot ขัดข้อง ({e}) กำลัง Reconnect ใน {backoff} วินาที...")
+                    await asyncio.sleep(backoff)
+                    backoff = min(backoff * 2, 60)
             else:
                 print("ℹ️ [Render Cloud] Discord Bot จบการทำงานปกติ กำลัง Reconnect ใน 5 วินาที...")
                 await asyncio.sleep(5)
@@ -642,9 +657,13 @@ async def health_check():
     except Exception as e:
         knowledge_info = {"error": str(e)}
     
+    db_label = "disconnected"
+    if db_ok:
+        db_label = "connected (sqlite-fallback)" if (USE_POSTGRES and _SQLITE_FALLBACK_ACTIVE) else "connected"
+
     return JSONResponse({
         "status": "healthy" if db_ok else "degraded",
-        "database": "connected" if db_ok else "disconnected",
+        "database": db_label,
         "system_version": KIRA_SYSTEM_VERSION,
         "build_id": APP_BUILD_ID,
         "timestamp": now_iso,
@@ -2268,20 +2287,75 @@ async def global_shield_exception_handler(request: Request, exc: Exception):
 # --- Database Setup ---
 DB_FILE = os.path.join(BASE_DIR, "chat_logs.db")
 
-def get_db_connection():
-    if USE_POSTGRES:
-        return psycopg2.connect(DATABASE_URL)
-    else:
-        return sqlite3.connect(DB_FILE, timeout=30.0)
+def _should_use_postgres_now() -> bool:
+    return bool(USE_POSTGRES and time.time() >= _PG_FAILOVER_UNTIL)
 
-def execute_query(sql: str, params=(), fetch=None):
-    if USE_POSTGRES:
-        sql = sql.replace("?", "%s")
-        sql = sql.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY")
-    conn = get_db_connection()
+
+def _activate_pg_failover(err: Exception):
+    global _PG_FAILOVER_UNTIL, _SQLITE_FALLBACK_ACTIVE, _PG_FAILOVER_LAST_LOG
+    now = time.time()
+    _PG_FAILOVER_UNTIL = now + 120.0
+    _SQLITE_FALLBACK_ACTIVE = True
+    if now - _PG_FAILOVER_LAST_LOG >= 60.0:
+        _PG_FAILOVER_LAST_LOG = now
+        print(f"⚠️ [DB Failover] PostgreSQL ไม่สามารถเชื่อมต่อได้ ({type(err).__name__}: {str(err)[:120]}) → สลับไปใช้ SQLite สำรอง 120 วินาที")
+
+
+def _ensure_sqlite_fallback_tables():
+    global _SQLITE_FALLBACK_READY
+    if _SQLITE_FALLBACK_READY or getattr(_DB_FALLBACK_TLS, "initializing", False):
+        return
+    with _SQLITE_FALLBACK_LOCK:
+        if _SQLITE_FALLBACK_READY:
+            return
+        _DB_FALLBACK_TLS.initializing = True
+        try:
+            _SQLITE_FALLBACK_READY = True
+            init_db()
+        except Exception as ie:
+            _SQLITE_FALLBACK_READY = False
+            print(f"⚠️ [DB Failover] สร้างตาราง SQLite สำรองไม่สมบูรณ์: {ie}")
+        finally:
+            _DB_FALLBACK_TLS.initializing = False
+
+
+def get_db_connection(force_sqlite: bool = False):
+    global _SQLITE_FALLBACK_ACTIVE
+    if not force_sqlite and _should_use_postgres_now():
+        try:
+            conn = psycopg2.connect(DATABASE_URL, connect_timeout=5)
+            _SQLITE_FALLBACK_ACTIVE = False
+            return conn
+        except Exception as pg_err:
+            _activate_pg_failover(pg_err)
+    return sqlite3.connect(DB_FILE, timeout=30.0)
+
+
+def execute_query(sql: str, params=(), fetch=None, _force_sqlite: bool = False):
+    global _SQLITE_FALLBACK_ACTIVE
+    use_pg = (not _force_sqlite) and _should_use_postgres_now()
+    conn = None
+    if use_pg:
+        try:
+            conn = psycopg2.connect(DATABASE_URL, connect_timeout=5)
+            _SQLITE_FALLBACK_ACTIVE = False
+        except Exception as pg_err:
+            _activate_pg_failover(pg_err)
+            use_pg = False
+
+    if not use_pg:
+        if USE_POSTGRES and not getattr(_DB_FALLBACK_TLS, "initializing", False):
+            _ensure_sqlite_fallback_tables()
+        conn = sqlite3.connect(DB_FILE, timeout=30.0)
+
+    exec_sql = sql
+    if use_pg:
+        exec_sql = exec_sql.replace("?", "%s")
+        exec_sql = exec_sql.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY")
+
     try:
         c = conn.cursor()
-        c.execute(sql, params)
+        c.execute(exec_sql, params)
         if fetch == 'all':
             return c.fetchall()
         elif fetch == 'one':
@@ -2290,10 +2364,16 @@ def execute_query(sql: str, params=(), fetch=None):
             conn.commit()
             return None
     except Exception as e:
-        conn.rollback()
+        try:
+            conn.rollback()
+        except Exception:
+            pass
         raise e
     finally:
-        conn.close()
+        try:
+            conn.close()
+        except Exception:
+            pass
 
 def init_db():
     try:

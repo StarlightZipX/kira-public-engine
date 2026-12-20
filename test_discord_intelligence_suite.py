@@ -367,6 +367,165 @@ class TestDiscordIntelligenceSuite(unittest.TestCase):
             m_lead = _make_fake_message(idx, text, aimee, bot_ch, mentions=[one_user])
             self.assertFalse(discord_bot._is_addressed_to_kira(m_lead), f"Should still ignore leading other-mention: {text}")
 
+    def test_12_typing_429_is_non_fatal_and_still_replies(self):
+        """หาก channel.typing() โดน HTTP 429 ต้องข้ามไปเลยและยังเรียกสมองกล + ส่งคำตอบได้สำเร็จ"""
+        import time
+
+        class Fake429Error(Exception):
+            def __init__(self):
+                super().__init__("429 Too Many Requests (error code: 0): global rate limit")
+                self.status = 429
+                self.retry_after = 0.05
+
+        class TypingCtx:
+            async def __aenter__(self):
+                raise Fake429Error()
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+        replied = []
+        fake_ch = SimpleNamespace(
+            id=9901,
+            name="🤖﹕𓊈คุยกับบอต𓊉",
+            typing=lambda: TypingCtx(),
+            send=lambda text: None,
+        )
+
+        async def fake_reply(text):
+            replied.append(text)
+
+        async def fake_query(*args, **kwargs):
+            return "อยู่ค่ะ พร้อมคุยเลยนะคะ"
+
+        author = _make_fake_user(2201, "Aimee")
+        msg = _make_fake_message(14001, "ทดสอบๆ", author, fake_ch)
+        msg.attachments = []
+        msg.reply = fake_reply
+
+        prev_until = discord_bot.BOT_RUNTIME.get("rate_limited_until")
+        prev_hits = discord_bot.BOT_RUNTIME.get("rate_limit_hits", 0)
+        prev_sent = discord_bot.BOT_RUNTIME.get("replies_sent", 0)
+        discord_bot.BOT_RUNTIME["rate_limited_until"] = None
+        discord_bot._handled_message_ids.discard(14001)
+        try:
+            with patch.object(discord_bot, "query_kira_engine", side_effect=fake_query):
+                ok = asyncio.run(discord_bot.handle_kira_message(msg))
+            self.assertTrue(ok)
+            self.assertEqual(len(replied), 1)
+            self.assertIn("อยู่ค่ะ", replied[0])
+            self.assertGreater(discord_bot.BOT_RUNTIME["rate_limit_hits"], prev_hits)
+            self.assertGreater(discord_bot.BOT_RUNTIME["replies_sent"], prev_sent)
+            self.assertIn(14001, discord_bot._handled_message_ids)
+        finally:
+            discord_bot.BOT_RUNTIME["rate_limited_until"] = prev_until
+            discord_bot._handled_message_ids.discard(14001)
+
+    def test_13_reply_429_retries_and_rolls_back_handled_on_failure(self):
+        """ส่งข้อความชน 429 ต้อง retry ได้ และถ้าพังครบทุกครั้งต้องปลดล็อก _handled_message_ids เพื่อไม่ให้ข้อความหายถาวร"""
+
+        class Fake429Error(Exception):
+            def __init__(self):
+                super().__init__("429 Too Many Requests: global rate limit")
+                self.status = 429
+                self.retry_after = 0.01
+
+        async def fast_sleep(_sec):
+            return None
+
+        async def fake_query(*args, **kwargs):
+            return "รับทราบค่ะ"
+
+        # Case A: fail once with 429 then succeed
+        attempts_a = {"n": 0}
+        sent_a = []
+
+        async def reply_once_429(text):
+            attempts_a["n"] += 1
+            if attempts_a["n"] == 1:
+                raise Fake429Error()
+            sent_a.append(text)
+
+        ch_a = SimpleNamespace(id=9902, name="🤖﹕𓊈คุยกับบอต𓊉")
+        msg_a = _make_fake_message(14002, "ทดสอบ", _make_fake_user(2202, "Boss"), ch_a)
+        msg_a.attachments = []
+        msg_a.reply = reply_once_429
+
+        # Case B: fail every attempt with 429 -> must return False and discard id from _handled_message_ids
+        async def reply_always_429(text):
+            raise Fake429Error()
+
+        ch_b = SimpleNamespace(id=9903, name="🤖﹕𓊈คุยกับบอต𓊉")
+        msg_b = _make_fake_message(14003, "ทดสอบสอง", _make_fake_user(2203, "Boss"), ch_b)
+        msg_b.attachments = []
+        msg_b.reply = reply_always_429
+
+        prev_until = discord_bot.BOT_RUNTIME.get("rate_limited_until")
+        prev_fail = discord_bot.BOT_RUNTIME.get("reply_failures", 0)
+        discord_bot.BOT_RUNTIME["rate_limited_until"] = None
+        discord_bot._handled_message_ids.discard(14002)
+        discord_bot._handled_message_ids.discard(14003)
+        try:
+            with patch.object(discord_bot, "query_kira_engine", side_effect=fake_query), \
+                 patch.object(discord_bot.asyncio, "sleep", side_effect=fast_sleep):
+                ok_a = asyncio.run(discord_bot.handle_kira_message(msg_a))
+                self.assertTrue(ok_a)
+                self.assertEqual(attempts_a["n"], 2)
+                self.assertEqual(len(sent_a), 1)
+                self.assertIn(14002, discord_bot._handled_message_ids)
+
+                discord_bot.BOT_RUNTIME["rate_limited_until"] = None
+                ok_b = asyncio.run(discord_bot.handle_kira_message(msg_b))
+                self.assertFalse(ok_b)
+                self.assertNotIn(14003, discord_bot._handled_message_ids)
+                self.assertGreater(discord_bot.BOT_RUNTIME["reply_failures"], prev_fail)
+        finally:
+            discord_bot.BOT_RUNTIME["rate_limited_until"] = prev_until
+            discord_bot._handled_message_ids.discard(14002)
+            discord_bot._handled_message_ids.discard(14003)
+
+    def test_14_recovery_skips_log_channels_and_respects_rate_limit(self):
+        """recover_missed_mentions ต้องข้ามช่อง Log/บอท และหยุดทันทีเมื่อติด 429 cooldown"""
+        import time
+
+        for log_name in ("🤖╏modlogs", "🎙️╏voice", "🗨️╏messages", "🟣╏quark", "👤╏members", "🛠️╏actions"):
+            self.assertTrue(
+                discord_bot._is_ignored_log_channel(SimpleNamespace(name=log_name)),
+                f"Expected log channel to be ignored: {log_name}",
+            )
+        for keep_name in ("🤖﹕𓊈คุยกับบอต𓊉", "general", "kira-chat"):
+            self.assertFalse(
+                discord_bot._is_ignored_log_channel(SimpleNamespace(name=keep_name)),
+                f"Expected chat channel NOT to be ignored: {keep_name}",
+            )
+
+        prev_until = discord_bot.BOT_RUNTIME.get("rate_limited_until")
+        prev_runs = discord_bot.BOT_RUNTIME.get("recovery_runs", 0)
+        discord_bot.BOT_RUNTIME["rate_limited_until"] = time.time() + 120.0
+        try:
+            asyncio.run(discord_bot.recover_missed_mentions(force=True))
+            self.assertEqual(discord_bot.BOT_RUNTIME["recovery_runs"], prev_runs)
+        finally:
+            discord_bot.BOT_RUNTIME["rate_limited_until"] = prev_until
+
+    def test_15_short_direct_greetings_in_kira_channel_and_raw_mention(self):
+        """คำทักทาย/ทดสอบสั้นๆ ใน #คุยกับบอต และ raw <@bot_id> ต้องผ่านเกต _is_addressed_to_kira"""
+        bot_ch = _make_fake_channel(9910, "🤖﹕𓊈คุยกับบอต𓊉")
+        aimee = _make_fake_user(2210, "aimee2325")
+        discord_bot._room_observations.pop(9910, None)
+        discord_bot._last_human_directed_msg.pop((9910, 2210), None)
+
+        fake_bot = SimpleNamespace(user=_make_fake_user(1569018223154831431, "Kira", is_bot=True))
+        with patch.object(discord_bot, "bot", fake_bot):
+            for idx, txt in enumerate(("ทดสอบๆ", "สวัสดี", "อยู่ไหม", "ping", "หวัดดี"), start=14100):
+                msg = _make_fake_message(idx, txt, aimee, bot_ch)
+                self.assertTrue(discord_bot._is_addressed_to_kira(msg), f"Expected accepted in #คุยกับบอต: {txt}")
+
+            # Raw mention fallback even when message.mentions is empty
+            general_ch = _make_fake_channel(9911, "general")
+            msg_raw = _make_fake_message(14199, "<@1569018223154831431> ทดสอบๆ", aimee, general_ch, mentions=[])
+            self.assertTrue(discord_bot._is_addressed_to_kira(msg_raw))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
