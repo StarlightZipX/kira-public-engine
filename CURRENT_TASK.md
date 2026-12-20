@@ -5,7 +5,14 @@
 - **Production Endpoint:** `https://kira-public-engine.onrender.com` (Auto-Deploy ผ่าน `origin/main`)
 - **กำหนดการ v3.0:** เตรียมปล่อย **Kira v3.0** ช่วง **ปีใหม่** ตามกำหนดการของบอส (คงสาย `v2.9.8` ไว้ในระหว่างนี้)
 
-## ✅ งานระดับจุลภาคที่เพิ่งทำเสร็จสมบูรณ์ (โหมดคุยต่อเนื่อง 1-ต่อ-1 เฉพาะห้องคุยกับบอทใน Discord)
+## ✅ งานระดับจุลภาคที่เพิ่งทำเสร็จสมบูรณ์ (แก้ปัญหา Discord Custom Emoji `:emoji_36:` ไม่เรนเดอร์)
+11. **Discord Custom Emoji Auto-Resolver (`discord_bot.py`, `test_discord_intelligence_suite.py`):**
+   - **ต้นเหตุจากภาพหน้าจอจริง:** คิระส่ง `สวัสดีค่ะ:emoji_36:` (bare shortcode) แทนแท็กเต็ม `<:emoji_36:1578875668916215868>` เนื่องจาก System Prompt เดิมฝังตัวอย่าง `<:emoji_36:...>` และยังไม่มี post-processing resolver แปลงชื่อเป็น ID จริงก่อนส่ง
+   - **Auto-Resolver (`_build_emoji_lookup_map`, `resolve_discord_custom_emojis`):** แปลง `:name:`, backticked `` `:name:` ``/`` `<:name:...>` ``, placeholder `<:name:...>`, และแท็กที่ ID ผิดหรือขาด prefix animated `a:` ให้เป็น `<a?:name:id>` จริงของเซิร์ฟเวอร์ (merge ลำดับ `_channel_custom_emojis` → `bot.emojis` → `guild.emojis`) โดยเว้น fenced code block และรูปแบบเวลา `HH:MM:SS` พร้อมลบ `:emoji_NNN:` ที่ไม่มีอยู่จริง
+   - **Prompt & Limit Cleanup:** ลบตัวอย่าง `<:emoji_36:...>` ออกจาก System Prompt, ย้ำให้ใช้แท็กเต็มเฉพาะตอนถูกชวนเล่น, และขยายเพดานรายการ `guild.emojis` จาก `40 → 80` (ครอบคลุมอีโมจิทั้งหมด 43 ตัวของเซิร์ฟเวอร์บอส)
+   - **การทดสอบ:** `test_discord_intelligence_suite.py` **18/18 ผ่าน** (เพิ่มเทสต์ 18)
+
+## ✅ งานก่อนหน้าในสาย v2.9.8 (โหมดคุยต่อเนื่อง 1-ต่อ-1 เฉพาะห้องคุยกับบอทใน Discord)
 10. **Discord 1-on-1 Continuous Conversation Mode (`discord_bot.py`, `test_discord_intelligence_suite.py`):**
    - **ใช้เฉพาะห้องคุยกับบอท (`_is_kira_channel`):** เมื่อมีคนแท็ก/เรียกคิระใน `#คุยกับบอต` / `#kira` / `#bot-chat` และคิระตอบกลับ (`handle_kira_message`, `not recovered`) ระบบจะเปิด `_active_bot_sessions[channel_id]` ให้คนเดิมพิมพ์ต่อได้โดยไม่ต้องแท็ก `@Kira` ซ้ำ (ไม่เปิดในห้องทั่วไป `#general`)
    - **ตัดจบเมื่อมีคนแทรก & บอกลา:** ทันทีที่สมาชิกคนอื่นพิมพ์แทรกเข้ามาในห้อง (หรือมีการ Reply/แท็กคนอื่น, `@everyone`/`@here`, นินทาบุคคลที่สาม, หรือบอกลา/ด่าบอทใน `_SESSION_END_TOKENS`) ระบบจะล้าง session และติดธง `_session_interrupted_at[channel_id]` เพื่อหยุดต่อบทจนกว่าจะมีคนแท็กเรียกคิระใหม่อีกครั้ง

@@ -588,6 +588,38 @@ class TestDiscordIntelligenceSuite(unittest.TestCase):
         self.assertFalse(discord_bot._is_addressed_to_kira(_make_fake_message(15103, "ไปนอนละ ฝันดี", alice, bot_ch)))
         self.assertNotIn(bot_ch.id, discord_bot._active_bot_sessions)
 
+    def test_18_custom_emoji_shortcode_and_placeholder_resolution(self):
+        """แปลง :emoji_36:, `<:emoji_36:...>`, ผิด ID และ animated emoji เป็นแท็กเต็ม พร้อมเว้น code block และเวลา"""
+        fake_guild = SimpleNamespace(emojis=[
+            SimpleNamespace(name="emoji_36", id=1578875668916215868, animated=False),
+            SimpleNamespace(name="party_cat", id=1580000000000000001, animated=True),
+        ])
+        self.assertEqual(
+            discord_bot.resolve_discord_custom_emojis("สวัสดีค่ะ:emoji_36:", guild=fake_guild),
+            "สวัสดีค่ะ <:emoji_36:1578875668916215868>",
+        )
+        self.assertEqual(
+            discord_bot.resolve_discord_custom_emojis("ลองดู `<:emoji_36:...>` นะคะ", guild=fake_guild),
+            "ลองดู <:emoji_36:1578875668916215868> นะคะ",
+        )
+        self.assertEqual(
+            discord_bot.resolve_discord_custom_emojis("ผิดไอดี <:emoji_36:111111111111111111>", guild=fake_guild),
+            "ผิดไอดี <:emoji_36:1578875668916215868>",
+        )
+        self.assertEqual(
+            discord_bot.resolve_discord_custom_emojis("อนิเมต :party_cat:", guild=fake_guild),
+            "อนิเมต <a:party_cat:1580000000000000001>",
+        )
+        self.assertEqual(
+            discord_bot.resolve_discord_custom_emojis("ไม่มีจริง :emoji_999:", guild=fake_guild),
+            "ไม่มีจริง",
+        )
+        code_sample = '```python\nx = ":emoji_36:"\n```\nเวลา 22:16:30 น.'
+        self.assertEqual(
+            discord_bot.resolve_discord_custom_emojis(code_sample, guild=fake_guild),
+            code_sample,
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

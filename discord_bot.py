@@ -201,6 +201,108 @@ def is_refusal_text(text: str) -> bool:
     return any(p in t for p in patterns)
 
 _CUSTOM_EMOJI_RE = re.compile(r'<a?:\w+:\d+>')
+_CUSTOM_EMOJI_PARSE_RE = re.compile(r'<(a?):([A-Za-z0-9_]{1,32}):(\d{15,22})>')
+
+
+def _build_emoji_lookup_map(guild=None, channel_id: int = 0) -> dict:
+    """สร้างตาราง name(lowercase) -> canonical '<:name:id>' / '<a:name:id>' จากแคชช่อง -> bot.emojis -> guild.emojis"""
+    lookup = {}
+
+    if channel_id and "_channel_custom_emojis" in globals():
+        for em_key in (_channel_custom_emojis.get(channel_id) or {}):
+            m = _CUSTOM_EMOJI_PARSE_RE.fullmatch(str(em_key).strip())
+            if m:
+                anim, name, eid = m.group(1), m.group(2), m.group(3)
+                lookup[name.lower()] = f"<{anim}:{name}:{eid}>"
+
+    bot_emojis = getattr(bot, "emojis", None) if "bot" in globals() else None
+    for em in (bot_emojis or []):
+        name = getattr(em, "name", None)
+        eid = getattr(em, "id", None)
+        if name and eid:
+            anim = "a" if getattr(em, "animated", False) else ""
+            lookup[name.lower()] = f"<{anim}:{name}:{eid}>"
+
+    guild_emojis = getattr(guild, "emojis", None) if guild is not None else None
+    for em in (guild_emojis or []):
+        name = getattr(em, "name", None)
+        eid = getattr(em, "id", None)
+        if name and eid:
+            anim = "a" if getattr(em, "animated", False) else ""
+            lookup[name.lower()] = f"<{anim}:{name}:{eid}>"
+
+    return lookup
+
+
+def resolve_discord_custom_emojis(text: str, guild=None, channel_id: int = 0, emoji_map: dict = None) -> str:
+    """แปลง :emoji_name:, `<:name:...>`, หรือ <:name:wrong_id> เป็นแท็ก Discord เต็ม '<a?:name:id>' โดยไม่แตะ fenced code block"""
+    if not text:
+        return ""
+    lookup = {k.lower(): v for k, v in emoji_map.items()} if emoji_map is not None else _build_emoji_lookup_map(guild=guild, channel_id=channel_id)
+
+    parts = re.split(r'(```[\s\S]*?```)', text)
+    out_parts = []
+    for idx, seg in enumerate(parts):
+        # ข้าม fenced code block (ตำแหน่งคี่)
+        if idx % 2 == 1:
+            out_parts.append(seg)
+            continue
+
+        # 1) แกะ backtick ที่ครอบอีโมจิเซิร์ฟเวอร์ออก เช่น `<:emoji_36:...>` หรือ `:emoji_36:`
+        seg = re.sub(
+            r'`(<a?:[A-Za-z0-9_]{1,32}:(?:\d{15,22}|\.{2,}|id|ID|emoji_id)>)`',
+            r'\1',
+            seg,
+        )
+
+        def _unwrap_bt_shortcode(m):
+            name = m.group(1)
+            if name.lower() in lookup or re.fullmatch(r'emoji_\d+', name, flags=re.IGNORECASE):
+                return f":{name}:"
+            return m.group(0)
+
+        seg = re.sub(r'`:([A-Za-z0-9_]{2,32}):`', _unwrap_bt_shortcode, seg)
+
+        # 2) แก้ placeholder เช่น <:emoji_36:...> หรือ <:emoji_36:id>
+        def _fix_placeholder(m):
+            name = m.group(1)
+            return lookup.get(name.lower(), "")
+
+        seg = re.sub(
+            r'<a?:([A-Za-z0-9_]{1,32}):(?:\.{2,}|id|ID|emoji_id|\s*)>',
+            _fix_placeholder,
+            seg,
+        )
+
+        # 3) Normalize full <a?:name:id> ให้ใช้ ID และ prefix animated ล่าสุดจริงของเซิร์ฟเวอร์
+        def _normalize_full(m):
+            anim, name, eid = m.group(1), m.group(2), m.group(3)
+            return lookup.get(name.lower(), f"<{anim}:{name}:{eid}>")
+
+        seg = _CUSTOM_EMOJI_PARSE_RE.sub(_normalize_full, seg)
+
+        # 4) แปลง shortcode เปล่า :emoji_36: -> <:emoji_36:1578875668916215868>
+        #    (กันทับ <a?:name:id>, URL, หรือเวลา HH:MM:SS)
+        def _resolve_bare(m):
+            name = m.group(1)
+            low = name.lower()
+            start = m.start()
+            prev_ch = seg[start - 1] if start > 0 else ""
+            if low in lookup:
+                prefix = " " if (prev_ch and not prev_ch.isspace() and prev_ch not in ("(", "[", '"', "'")) else ""
+                return prefix + lookup[low]
+            if re.fullmatch(r'emoji_\d+', name, flags=re.IGNORECASE):
+                return ""
+            return m.group(0)
+
+        seg = re.sub(r'(?<![<a-zA-Z0-9_/]):([A-Za-z0-9_]{2,32}):(?!\d+>)', _resolve_bare, seg)
+
+        # เก็บช่องว่างซ้อนเฉพาะภายในบรรทัด (คง newline เดิมไว้)
+        seg = re.sub(r'[ \t]{2,}', ' ', seg)
+        seg = re.sub(r'[ \t]+(\n)', r'\1', seg)
+        out_parts.append(seg)
+
+    return "".join(out_parts).strip()
 
 def _strip_discord_emojis(text: str) -> str:
     """ลบ Custom Discord Emoji (<:name:id>) และ Unicode Emoji ออกก่อนวัดความยาว/เจตนาข้อความ"""
@@ -598,7 +700,7 @@ async def query_kira_engine(user_query: str, author_name: str, channel_id: int =
         "   - คำถามความรู้ เทคนิค ข่าวสาร หรือวิเคราะห์ ต้องตอบด้วยสาระจริงจัง 100%; เล่นมุกหรือแซวกลับอย่างมีชั้นเชิงเฉพาะตอนคู่สนทนาเปิดมุกชัดเจนเท่านั้น\n"
         "   - ใช้ภาษาไทยบริสุทธิ์ 100% ห้ามปนอักษรจีน อาหรับ หรือซีริลลิก (ยกเว้นคำถามแปลภาษา)\n"
         "   - บทบาทสมมุติ/เกม/กลยุทธ์จำลอง และมุกแซวเพื่อนในห้อง ('หมั่นไส้/ไม่ตอบ/ดองแชต') ไม่ใช่เรื่องอันตราย ห้ามปฏิเสธแบบเทศนาศีลธรรมเด็ดขาด ยกเว้นคำขอที่ก่ออันตรายจริงร้ายแรง (อาวุธ/สารพิษ/ทำร้ายตนเอง/เจาะระบบผิดกฎหมาย)\n"
-        "   - Discord Custom Emojis (`<:name:id>` / `<a:name:id>`) เป็นสติกเกอร์เล่นสนุกในเซิร์ฟเวอร์ เมื่อสมาชิกสอนอีโมจิหรือชวนส่งอีโมจิขำๆ (เช่น แลบลิ้น `<:emoji_36:...>`) ให้ตอบเล่นกลับอย่างน่ารักและพิมพ์แท็ก `<:name:id>` นั้นตามจริงได้เลย ห้ามปฏิเสธและห้ามอ้างว่า 'ไม่มีร่างกายตัวตน' เด็ดขาด\n"
+        "   - Discord Custom Emojis (`<:name:id>` / `<a:name:id>`) เป็นสติกเกอร์เล่นสนุกในเซิร์ฟเวอร์ เมื่อสมาชิกสอนหรือชวนใช้อีโมจิของเซิร์ฟเวอร์ให้ตอบกลับอย่างน่ารักด้วยแท็กเต็ม `<:name:id>` ที่มีตัวเลข ID จริงจากรายการที่มีอยู่เท่านั้น ห้ามพิมพ์ `:name:` เปล่าๆ หรือ `<:name:...>` และไม่ต้องฝืนใส่อีโมจิเซิร์ฟเวอร์ในคำทักทาย/บทสนทนาทั่วไปหากไม่ได้ถูกชวนเล่น ห้ามปฏิเสธและห้ามอ้างว่า 'ไม่มีร่างกายตัวตน' เด็ดขาด\n"
         "6. ระบบฐานความรู้สดอัปเดตต่อเนื่อง (Continuous Living Knowledge Engine):\n"
         "   - คิระเชื่อมกับ Living Knowledge Database, RAG Vault, World Knowledge Pulse และ Web Research สด ห้ามอ้างว่าความรู้จำกัดถึงแค่ มิ.ย. 2567 หรือฐานข้อมูลไม่อัปเดตตลอดเวลาเด็ดขาด\n"
         "7. " + CREATOR_IDENTITY_RULE_TH + "\n"
@@ -617,8 +719,8 @@ async def query_kira_engine(user_query: str, author_name: str, channel_id: int =
     if guild_emojis and wants_emoji:
         system_instruction += (
             "\n[Available Server Custom Emojis in This Discord Server]: "
-            + " ".join(guild_emojis[:40])
-            + "\n(หากผู้ใช้ขอให้ใช้อีโมจิของเซิร์ฟเวอร์ ให้เลือกแท็ก `<:name:id>` จากรายการด้านบนหรือที่จำไว้ได้เลย)"
+            + " ".join(guild_emojis[:80])
+            + "\n(หากผู้ใช้ขอให้ใช้อีโมจิของเซิร์ฟเวอร์ ให้เลือกแท็ก `<:name:id>` ที่มีตัวเลข ID จริงจากรายการด้านบนหรือที่จำไว้ได้เลย)"
         )
 
     # ตรวจสอบว่าเป็นคำถามหาความรู้ / บุคคล / ข้อเท็จจริง บทบาทสมมุติ หรือคำถามเกี่ยวกับผู้สร้างคิระ/ความสดใหม่ของฐานข้อมูล
@@ -1463,7 +1565,7 @@ async def handle_kira_message(message: discord.Message, recovered: bool = False)
 
         author_display = message.author.display_name or message.author.name
         guild_obj = getattr(message, "guild", None)
-        guild_emojis = [str(em) for em in (getattr(guild_obj, "emojis", None) or [])[:40]] if guild_obj else []
+        guild_emojis = [str(em) for em in (getattr(guild_obj, "emojis", None) or [])[:80]] if guild_obj else []
 
         # ส่ง typing แบบ best-effort (ถ้าโดน 429 จะข้ามไปเลย ไม่ทำให้การตอบล้ม!)
         await _safe_send_typing(message.channel)
@@ -1493,6 +1595,9 @@ async def handle_kira_message(message: discord.Message, recovered: bool = False)
         reply_text = clean_discord_reply(raw_reply_text, clean_text)
         if is_refusal_text(reply_text):
             reply_text = get_in_character_social_fallback(clean_text)
+        reply_text = resolve_discord_custom_emojis(reply_text, guild=guild_obj, channel_id=message.channel.id)
+        if not reply_text:
+            reply_text = "สวัสดีค่ะ มีอะไรให้คิระช่วยบอกมาได้เลยค่ะ"
         reply_text = late_prefix + reply_text
 
         # ตัดข้อความถ้าเกิน 2000 ตัวอักษร แล้วส่งผ่าน resilient sender
