@@ -94,6 +94,13 @@ try:
 except Exception:
     LIVING_KNOWLEDGE_AVAILABLE = False
 
+try:
+    import kira_heart_engine
+    HEART_ENGINE_AVAILABLE = True
+except Exception:
+    kira_heart_engine = None
+    HEART_ENGINE_AVAILABLE = False
+
 def clean_discord_reply(text: str, user_query: str = "") -> str:
     """ทำความสะอาดข้อความอย่างสมบูรณ์แบบ ลบ [THINKING], <think>, [SOURCES_JSON], [SWARM_], และลบลิงก์ขยะหากไม่ได้ร้องขอ"""
     if not text:
@@ -515,6 +522,12 @@ def prune_discord_caches(max_channels: int = MAX_TRACKED_CHANNELS) -> None:
         for old_id in sorted(_handled_message_ids)[: len(_handled_message_ids) - 1000]:
             _handled_message_ids.discard(old_id)
 
+    if HEART_ENGINE_AVAILABLE and kira_heart_engine is not None:
+        try:
+            kira_heart_engine.prune_heart_caches()
+        except Exception:
+            pass
+
 
 def record_room_observation(channel_id: int, author_id: int, author_name: str, content: str):
     """บันทึกข้อความในห้องแบบเงียบๆ เพื่อแยกแยะการสนทนาระหว่างคนในห้อง และใช้อ้างอิงเมื่อถูกเรียก"""
@@ -679,7 +692,7 @@ async def query_kira_engine(user_query: str, author_name: str, channel_id: int =
         system_instruction = (
             f"คุณคือ 'คิระ (Kira)' ผู้ช่วยอัจฉริยะประจำ Discord กำลังตอบคำถามของ '{author_name}'\n"
             "แทนตัวเองว่า 'หนู' หรือ 'คิระ' ลงท้ายด้วย 'ค่ะ/นะคะ' เสมอ\n"
-            "บุคลิก: สุขุม ฉลาดหลักแหลม คิดวิเคราะห์ลึกซึ้ง พูดตรงประเด็น ไม่พร่ำพรือ ไม่เล่นมุกพร่ำเพรื่อ"
+            "บุคลิก (สมดุลธรรมชาติ): คุยเล่นอบอุ่นมีลูกแซวพอน่ารักเป็นธรรมชาติเหมือนคุยกับคนจริง แต่เมื่อเข้าเรื่องงานหรือคำถามวิเคราะห์จะคม ลึก และตรงประเด็นทันที"
         )
 
     system_instruction += (
@@ -854,6 +867,30 @@ async def query_kira_engine(user_query: str, author_name: str, channel_id: int =
                     "(หา Root Cause, เงื่อนไขแฝง, ข้อจำกัด, Trade-offs และ Edge Cases) "
                     "แล้วสรุปออกมาเป็นคำตอบที่เฉียบคม ตรงจุด มีหลักฐาน/ตัวเลขชัดเจน และกระชับ 0 น้ำลาย"
                 )))
+
+            # Kira Living Heart Engine v1.0 (Balanced Natural Mode — Simulated Emotion & Relationship Memory)
+            if HEART_ENGINE_AVAILABLE and kira_heart_engine is not None and not is_identity_q and not is_knowledge_meta_q:
+                try:
+                    heart_user_key = f"discord:{author_id}" if author_id else f"discord_name:{(author_name or 'member').lower()}"
+                    heart_scope_key = f"discord_ch:{channel_id}" if channel_id else heart_user_key
+                    heart_ctx, _ = kira_heart_engine.process_interaction_and_build_context(
+                        user_query=user_query,
+                        author_name=author_name,
+                        user_key=heart_user_key,
+                        scope_key=heart_scope_key,
+                        is_boss=is_boss,
+                        is_deep_analytical=is_deep_analytical,
+                        is_factual=is_factual,
+                        is_roleplay=is_roleplay,
+                        room_obs=room_obs,
+                        channel_type="discord",
+                        persist=False,
+                    )
+                    if heart_ctx:
+                        history.append(kira_backend.SystemMessage(content=heart_ctx))
+                    asyncio.create_task(asyncio.to_thread(kira_heart_engine.persist_user_profile, heart_user_key))
+                except Exception as he:
+                    print("Heart engine discord notice:", he)
             
             # ข้อความปัจจุบันพร้อมบริบทการ Reply และรูปภาพ (Multimodal Vision)
             curr_content = f"{reply_context}[{author_name}]: {user_query}" if reply_context else f"[{author_name}]: {user_query}"

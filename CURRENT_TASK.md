@@ -5,7 +5,15 @@
 - **Production Endpoint:** `https://kira-public-engine.onrender.com` (Auto-Deploy ผ่าน `origin/main`)
 - **กำหนดการ v3.0:** เตรียมปล่อย **Kira v3.0** ช่วง **ปีใหม่** ตามกำหนดการของบอส (คงสาย `v2.9.8` ไว้ในระหว่างนี้)
 
-## ✅ งานระดับจุลภาคที่เพิ่งทำเสร็จสมบูรณ์ (แก้ปัญหา Discord Custom Emoji `:emoji_36:` ไม่เรนเดอร์)
+## ✅ งานระดับจุลภาคที่เพิ่งทำเสร็จสมบูรณ์ (Kira Living Heart Engine v1.0 — Balanced Natural Mode สำหรับ Discord)
+12. **Kira Living Heart Engine v1.0 (`kira_heart_engine.py`, `discord_bot.py`, `app.py`, `test_heart_engine_suite.py`):**
+   - **แกนกลางอารมณ์และความสัมพันธ์ (`kira_heart_engine.py`, stdlib-only, LRU-bounded):** เปิดใช้งานชุด **`balanced_natural`** ใน **Discord ก่อน (`v2.9.8`)** พร้อมรองรับการขยายสู่ Web Chat ใน **Kira v3.0 ปีใหม่**
+   - **Simulated Emotion & Decay:** แยกโหมดอารมณ์ไทย/อังกฤษ (`playful_banter`, `empathetic_warm`, `analytical_sharp`, `natural_chat`), ปรับแกนอารมณ์ต่อเนื่อง 4 มิติ (`valence`, `energy`, `warmth`, `playfulness`) พร้อม exponential decay คืนค่าปกติ (`half-life = 15 นาที`) โดยไม่หลุดตัวเลข float ดิบเข้าคำตอบ
+   - **Relationship & Vibe Memory:** ตาราง `kira_heart_profiles` (SQLite/PostgreSQL portable UPDATE/INSERT) จำระดับความคุ้นเคย (`first_meet → close_regular`), สไตล์คุยของแต่ละคน, ความชอบตอบสั้น, และ 3 หัวข้อล่าสุด พร้อม persist แบบไม่บล็อก Event Loop
+   - **Inner Monologue & Telemetry:** เชื่อมเข้า `discord_bot.query_kira_engine()`, เชื่อม `prune_heart_caches()` เข้า `_run_memory_hygiene_sweep()` + `prune_discord_caches()`, และรายงานสถานะ `heart_engine` ใน `GET /api/health`
+   - **การทดสอบ:** `test_heart_engine_suite.py` **5/5 ผ่าน**, `test_discord_intelligence_suite.py` **18/18 ผ่าน**, `test_memory_hygiene_suite.py` **4/4 ผ่าน**
+
+## ✅ งานก่อนหน้าในสาย v2.9.8 (แก้ปัญหา Discord Custom Emoji `:emoji_36:` ไม่เรนเดอร์)
 11. **Discord Custom Emoji Auto-Resolver (`discord_bot.py`, `test_discord_intelligence_suite.py`):**
    - **ต้นเหตุจากภาพหน้าจอจริง:** คิระส่ง `สวัสดีค่ะ:emoji_36:` (bare shortcode) แทนแท็กเต็ม `<:emoji_36:1578875668916215868>` เนื่องจาก System Prompt เดิมฝังตัวอย่าง `<:emoji_36:...>` และยังไม่มี post-processing resolver แปลงชื่อเป็น ID จริงก่อนส่ง
    - **Auto-Resolver (`_build_emoji_lookup_map`, `resolve_discord_custom_emojis`):** แปลง `:name:`, backticked `` `:name:` ``/`` `<:name:...>` ``, placeholder `<:name:...>`, และแท็กที่ ID ผิดหรือขาด prefix animated `a:` ให้เป็น `<a?:name:id>` จริงของเซิร์ฟเวอร์ (merge ลำดับ `_channel_custom_emojis` → `bot.emojis` → `guild.emojis`) โดยเว้น fenced code block และรูปแบบเวลา `HH:MM:SS` พร้อมลบ `:emoji_NNN:` ที่ไม่มีอยู่จริง

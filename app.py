@@ -656,6 +656,13 @@ async def health_check():
         knowledge_info = get_living_knowledge_stats()
     except Exception as e:
         knowledge_info = {"error": str(e)}
+
+    heart_info = {"active": False}
+    try:
+        import kira_heart_engine
+        heart_info = kira_heart_engine.get_heart_engine_status()
+    except Exception as e:
+        heart_info = {"active": False, "error": str(e)}
     
     db_label = "disconnected"
     if db_ok:
@@ -678,6 +685,7 @@ async def health_check():
             "ollama_enabled": globals().get("ENABLE_OLLAMA", False)
         },
         "discord_bot": discord_info,
+        "heart_engine": heart_info,
         "living_knowledge": knowledge_info,
         "study_copilot": "ready"
     }, headers={"Cache-Control": "no-store, no-cache, must-revalidate"})
@@ -4303,6 +4311,11 @@ def _run_memory_hygiene_sweep() -> dict:
     if "discord_bot" in sys.modules:
         try:
             sys.modules["discord_bot"].prune_discord_caches(max_channels=40)
+        except Exception:
+            pass
+    if "kira_heart_engine" in sys.modules:
+        try:
+            sys.modules["kira_heart_engine"].prune_heart_caches()
         except Exception:
             pass
 
