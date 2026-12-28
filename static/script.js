@@ -479,30 +479,12 @@ async function checkEngineStatus() {
     const badge = document.getElementById('engine-status-badge');
     const unifiedText = document.getElementById('unified-status-text');
     const unifiedPill = document.getElementById('kira-unified-status');
-    try {
-        const savedUrl = localStorage.getItem('kira_ollama_url') || '';
-        const query = savedUrl ? `?url=${encodeURIComponent(savedUrl)}` : '';
-        const res = await fetch(`/api/ollama/status${query}`);
-        const data = await res.json();
-        if (data.status === 'online' && data.models && data.models.length > 0) {
-            if (badge) badge.innerHTML = `<span class="pulse-dot local"></span><span class="engine-text">Local GPU (${data.models[0]})</span>`;
-            if (unifiedText) unifiedText.textContent = `Local GPU (${data.models[0]})`;
-            if (unifiedPill) {
-                unifiedPill.title = `เชื่อมต่อกับ Local GPU สำเร็จ (Ollama: ${data.models.join(', ')}) • Anti-Fragile Edge Active`;
-                unifiedPill.classList.add('local-edge-active');
-            }
-        } else {
-            if (badge) badge.innerHTML = `<span class="pulse-dot cloud"></span><span class="engine-text">Kira Executive Engine 2.9</span>`;
-            if (unifiedText) unifiedText.textContent = 'Kira Executive Engine 2.9';
-            if (unifiedPill) {
-                unifiedPill.title = 'ระบบพร้อมใช้งาน 100% | Cloud Multi-Brain Engine พร้อมทำงาน (Anti-Fragile Standby)';
-                unifiedPill.classList.remove('local-edge-active');
-            }
-        }
-    } catch (e) {
-        if (badge) badge.innerHTML = `<span class="pulse-dot cloud"></span><span class="engine-text">Kira Executive Engine 2.9</span>`;
-        if (unifiedText) unifiedText.textContent = 'Kira Executive Engine 2.9';
-        if (unifiedPill) unifiedPill.classList.remove('local-edge-active');
+    // Phase 1 (2027 Architecture): Cloud-first status — no noisy /api/ollama/status call on boot
+    if (badge) badge.innerHTML = `<span class="pulse-dot cloud"></span><span class="engine-text">Kira Executive Engine 2.9</span>`;
+    if (unifiedText) unifiedText.textContent = 'Kira Executive Engine 2.9';
+    if (unifiedPill) {
+        unifiedPill.title = 'ระบบพร้อมใช้งาน 100% | Cloud Multi-Brain Engine พร้อมทำงาน';
+        unifiedPill.classList.remove('local-edge-active');
     }
 }
 
@@ -21121,7 +21103,7 @@ function initNotificationCenterController() {
         });
     }
 
-    loadNotifications(false);
+    // Phase 1 (2027 Architecture): Legacy /api/notifications startup poll disabled
 }
 
 // ====================================================================

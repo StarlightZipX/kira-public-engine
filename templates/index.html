@@ -660,14 +660,14 @@
                                         <span class="tool-item-desc" data-i18n="tools_rag_vault_desc">ค้นหาความหมายเชิงลึก & อ้างอิง PDF/Word/MD ข้ามแชต</span>
                                     </div>
                                 </button>
-                                <button class="tools-menu-item" type="button" onclick="if (typeof openOfflineVaultModal === 'function') openOfflineVaultModal();" title="คลังข้อมูลนิรภัยออฟไลน์สำหรับผู้บริหาร & ระบบซิงก์สองทิศทาง (Executive Offline Vault)">
+                                <button class="tools-menu-item" type="button" style="display: none;" data-phase1-pruned="vault" onclick="if (typeof openOfflineVaultModal === 'function') openOfflineVaultModal();" title="คลังข้อมูลนิรภัยออฟไลน์สำหรับผู้บริหาร & ระบบซิงก์สองทิศทาง (Executive Offline Vault)">
                                     <span class="tool-item-icon icon-emerald"><i class="fa-solid fa-vault"></i></span>
                                     <div class="tool-item-info">
                                         <span class="tool-item-title" data-i18n="tools_vault_title">Executive Offline Vault</span>
                                         <span class="tool-item-desc" data-i18n="tools_vault_desc">คลังนิรภัยออฟไลน์ & ซิงก์สองทิศทาง PWA</span>
                                     </div>
                                 </button>
-                                <button class="tools-menu-item" type="button" onclick="if (typeof openMCPHubModal === 'function') openMCPHubModal();" title="Model Context Protocol (MCP) Integration Hub & Tool Studio">
+                                <button class="tools-menu-item" type="button" style="display: none;" data-phase1-pruned="mcp" onclick="if (typeof openMCPHubModal === 'function') openMCPHubModal();" title="Model Context Protocol (MCP) Integration Hub & Tool Studio">
                                     <span class="tool-item-icon icon-cyan"><i class="fa-solid fa-network-wired"></i></span>
                                     <div class="tool-item-info">
                                         <span class="tool-item-title" data-i18n="tools_mcp_title">MCP Integration Hub</span>
@@ -688,7 +688,7 @@
                                         <span class="tool-item-desc" data-i18n="tools_roundtable_desc">จำลองดีเบต 4 ผู้บริหารพร้อมเคาะค้อนแทรกแซง</span>
                                     </div>
                                 </button>
-                                <button class="tools-menu-item" type="button" onclick="document.getElementById('btn-task-matrix-toggle').click();" title="กระดานภารกิจและดราฟต์ชิ้นงาน">
+                                <button class="tools-menu-item" type="button" style="display: none;" data-phase1-pruned="tasks" onclick="document.getElementById('btn-task-matrix-toggle').click();" title="กระดานภารกิจและดราฟต์ชิ้นงาน">
                                     <span class="tool-item-icon icon-blue"><i class="fa-solid fa-list-check"></i></span>
                                     <div class="tool-item-info">
                                         <span class="tool-item-title" data-i18n="tools_task_matrix_title">กระดานภารกิจ & ชิ้นงาน</span>
@@ -783,14 +783,14 @@
                                 <div class="tools-category-label">
                                     <i class="fa-solid fa-gear"></i> <span data-i18n="tools_cat_system">ระบบ & การช่วยเหลือ</span>
                                 </div>
-                                <button class="tools-menu-item" id="btn-tools-action-agent" type="button" title="ศูนย์ปฏิบัติการตัวแทนอัจฉริยะ (Web Computer Use & OS Companion)">
+                                <button class="tools-menu-item" id="btn-tools-action-agent" type="button" style="display: none;" data-phase1-pruned="agent" title="ศูนย์ปฏิบัติการตัวแทนอัจฉริยะ (Web Computer Use & OS Companion)">
                                     <span class="tool-item-icon icon-indigo"><i class="fa-solid fa-robot"></i></span>
                                     <div class="tool-item-info">
                                         <span class="tool-item-title" data-i18n="tools_agent_title">Action Agent &amp; OS Companion</span>
                                         <span class="tool-item-desc" data-i18n="tools_agent_desc">Web Computer Use Sandbox, Prompt Shield &amp; Desktop/ADB Bridge</span>
                                     </div>
                                 </button>
-                                <button class="tools-menu-item" id="btn-tools-notification-center" type="button" onclick="if (typeof openNotificationCenterModal === 'function') openNotificationCenterModal();" title="ศูนย์แจ้งเตือนนัดหมาย บิล และงานเข้า PWA">
+                                <button class="tools-menu-item" id="btn-tools-notification-center" type="button" style="display: none;" data-phase1-pruned="notifications" onclick="if (typeof openNotificationCenterModal === 'function') openNotificationCenterModal();" title="ศูนย์แจ้งเตือนนัดหมาย บิล และงานเข้า PWA">
                                 <span id="tools-menu-notif-badge" class="tools-menu-notif-badge" style="display: none;">0</span>
                                     <span class="tool-item-icon icon-emerald"><i class="fa-regular fa-bell"></i></span>
                                     <div class="tool-item-info">
@@ -798,7 +798,7 @@
                                         <span class="tool-item-desc" data-i18n="tools_notif_desc">ตั้งเตือนนัดหมาย บิล และดูการแจ้งเตือนงานเข้าตรงเข้ามือถือ</span>
                                     </div>
                                 </button>
-                                <button class="tools-menu-item" id="btn-tools-sovereign-privacy" type="button" onclick="if (typeof openSovereignPrivacyModal === 'function') openSovereignPrivacyModal();" title="ศูนย์อธิปไตยข้อมูลส่วนบุคคล & Local AI Engine">
+                                <button class="tools-menu-item" id="btn-tools-sovereign-privacy" type="button" style="display: none;" data-phase1-pruned="privacy" onclick="if (typeof openSovereignPrivacyModal === 'function') openSovereignPrivacyModal();" title="ศูนย์อธิปไตยข้อมูลส่วนบุคคล & Local AI Engine">
                                     <span class="tool-item-icon icon-cyan"><i class="fa-solid fa-shield-halved"></i></span>
                                     <div class="tool-item-info">
                                         <span class="tool-item-title" data-i18n="tools_privacy_title">ศูนย์อธิปไตยข้อมูล &amp; Local AI</span>
@@ -3203,7 +3203,7 @@
 
                     <div class="intake-qr-card">
                         <div class="intake-qr-frame">
-                            <img id="intake-personal-qr-img" src="/api/intake/qr.svg" alt="Personal Intake QR">
+                            <img id="intake-personal-qr-img" data-phase1-pruned="intake" alt="Personal Intake QR">
                         </div>
                         <button type="button" id="btn-download-intake-qr" class="btn-action-sm secondary">
                             <i class="fa-solid fa-download"></i> <span data-i18n="intake_btn_download_qr">ดาวน์โหลดนามบัตร QR</span>

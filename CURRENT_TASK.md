@@ -5,7 +5,15 @@
 - **Production Endpoint:** `https://kira-public-engine.onrender.com` (Auto-Deploy ผ่าน `origin/main`)
 - **กำหนดการ v3.0:** เตรียมปล่อย **Kira v3.0** ช่วง **ปีใหม่** ตามกำหนดการของบอส (คงสาย `v2.9.8` ไว้ในระหว่างนี้)
 
-## ✅ งานระดับจุลภาคที่เพิ่งทำเสร็จสมบูรณ์ (Kira Living Heart Engine v1.0 — Balanced Natural Mode สำหรับ Discord)
+## ✅ งานระดับจุลภาคที่เพิ่งทำเสร็จสมบูรณ์ (Kira 2027 / v3.0 — Phase 1: Modular Backend & Legacy Bloat Pruning)
+13. **ผ่าตัดโครงสร้าง Backend เฟส 1 สู่สถาปัตยกรรมปี 2027 (`core/db.py`, `routers/*.py`, `app.py`, `templates/index.html`, `static/script.js`, `test_phase1_modular_suite.py`):**
+   - **ย่อ `app.py` จาก `13,751 → 10,058 บรรทัด` (`-3,693 บรรทัด / -26.9%`):** แยก **`core/db.py`** (PostgreSQL + SQLite emergency failover) และแยก **5 Domain Routers**: `routers/study.py`, `routers/receipts.py` *(เก็บไว้ตามคำสั่งบอส)*, `routers/billing.py` *(คงบัญชี KBANK/PromptPay จริงของบอส 100%)*, `routers/share.py`, `routers/line_oa.py` พร้อมคง compatibility re-exports ใน `app.py`
+   - **ตัดฟีเจอร์ส่วนเกินออก (404):** `tasks` (`Task Matrix`), `intake` (`External Intake / QR`), `notifications` (`Web Push`), `agent` (`Web Computer Use / OS Companion`), `ollama`, `mcp_hub`, `vault_sync`, `sovereign-status` — คง `GET /api/privacy/export-data` เฉพาะตารางที่ใช้งานจริง
+   - **เก็บเครื่องมือตามคำสั่งบอสครบ:** **สแกนสลิป/จดรายจ่าย** (`/api/receipts/*` + `receipt-helper-modal`) และ **ลบพื้นหลัง `rmbg`** (`btn-tools-rmbg` + `rmbg-modal`)
+   - **กำจัด Network Calls ขยะบนหน้า `/`:** เอา `src="/api/intake/qr.svg"` ออก, หยุด `fetch('/api/ollama/status')` ใน `checkEngineStatus()`, และหยุด startup poll `loadNotifications(false)` พร้อมซ่อนปุ่มเมนูฟีเจอร์ที่ตัดออก 6 รายการ
+   - **รายงานสถานะใน `/api/health`:** เพิ่ม `architecture: {phase: "2027-phase-1-modular", routers: [...], pruned_legacy: [...]}`
+
+## ✅ งานก่อนหน้าในสาย v2.9.8 (Kira Living Heart Engine v1.0 — Balanced Natural Mode สำหรับ Discord)
 12. **Kira Living Heart Engine v1.0 (`kira_heart_engine.py`, `discord_bot.py`, `app.py`, `test_heart_engine_suite.py`):**
    - **แกนกลางอารมณ์และความสัมพันธ์ (`kira_heart_engine.py`, stdlib-only, LRU-bounded):** เปิดใช้งานชุด **`balanced_natural`** ใน **Discord ก่อน (`v2.9.8`)** พร้อมรองรับการขยายสู่ Web Chat ใน **Kira v3.0 ปีใหม่**
    - **Simulated Emotion & Decay:** แยกโหมดอารมณ์ไทย/อังกฤษ (`playful_banter`, `empathetic_warm`, `analytical_sharp`, `natural_chat`), ปรับแกนอารมณ์ต่อเนื่อง 4 มิติ (`valence`, `energy`, `warmth`, `playfulness`) พร้อม exponential decay คืนค่าปกติ (`half-life = 15 นาที`) โดยไม่หลุดตัวเลข float ดิบเข้าคำตอบ
