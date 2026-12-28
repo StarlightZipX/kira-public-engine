@@ -8294,17 +8294,8 @@ function initLiveCanvasController() {
 
 
 async function loadOmniTasks() {
-    const user = currentUser || localStorage.getItem('kira_username') || 'guest';
-    try {
-        const res = await fetch(`/api/tasks?username=${encodeURIComponent(user)}`);
-        const data = await res.json();
-        if (data.status === 'success') {
-            currentTasksList = data.tasks || [];
-            renderOmniTasks(currentTasksList);
-        }
-    } catch (err) {
-        console.warn("Failed to load tasks:", err);
-    }
+    // Phase 1 (2027 Architecture): Legacy /api/tasks pruned
+    return;
 }
 
 function renderOmniTasks(tasks) {
@@ -8584,29 +8575,8 @@ function initTaskMatrixController() {
     const btnSaveProfile = document.getElementById('btn-save-intake-profile');
 
     async function refreshPersonalIntakeLink() {
-        const user = (typeof currentUser !== 'undefined' && currentUser) || localStorage.getItem('kira_username') || 'guest';
-        const isNamedUser = Boolean(user && user.toLowerCase() !== 'guest');
-        const targetPath = isNamedUser ? `/intake?owner=${encodeURIComponent(user)}` : '/intake';
-        const fullUrl = window.location.origin + targetPath;
-
-        if (publicUrlInput) publicUrlInput.value = fullUrl;
-        if (btnVisitUrl) btnVisitUrl.setAttribute('href', targetPath);
-        if (intakeQrImg) {
-            const qrApiUrl = `/api/intake/qr.svg?url=${encodeURIComponent(fullUrl)}`;
-            intakeQrImg.src = qrApiUrl;
-        }
-
-        if (isNamedUser) {
-            try {
-                const res = await fetch(`/api/intake/profile?owner=${encodeURIComponent(user)}`);
-                const data = await res.json();
-                if (res.ok && data.status === 'success') {
-                    if (inpProfileName && !inpProfileName.value) inpProfileName.value = data.display_name || '';
-                    if (inpProfileHeadline && !inpProfileHeadline.value) inpProfileHeadline.value = data.headline || '';
-                    if (chkProfileAccepting) chkProfileAccepting.checked = data.accepting_requests !== false;
-                }
-            } catch (e) { /* keep defaults */ }
-        }
+        // Phase 1 (2027 Architecture): Legacy /api/intake/* pruned
+        return;
     }
     window.refreshPersonalIntakeLink = refreshPersonalIntakeLink;
     refreshPersonalIntakeLink();
@@ -9001,12 +8971,7 @@ function initSubscriptionController() {
                 if (btnAdminOrders) btnAdminOrders.style.display = 'inline-flex';
                 checkAdminPendingCount();
             }
-            if (typeof window.refreshNotificationBadge === 'function') {
-                window.refreshNotificationBadge();
-            }
-            if (typeof window.refreshPersonalIntakeLink === 'function') {
-                window.refreshPersonalIntakeLink();
-            }
+            // Phase 1 (2027 Architecture): Legacy notifications & intake link refreshes removed
         } catch (e) {
             console.error("Subscription status fetch error:", e);
         }
@@ -13818,6 +13783,10 @@ async function loadVaultData(isManual = false) {
 }
 
 async function triggerVaultSync(isManual = false) {
+    // Phase 1 (2027 Architecture): Legacy /api/vault/sync pruned
+    return;
+}
+async function _legacyTriggerVaultSyncDisabled(isManual = false) {
     if (isVaultSyncing) return;
     if (!navigator.onLine) {
         if (isManual) {
@@ -20905,19 +20874,8 @@ function initNotificationCenterController() {
     }
 
     async function loadNotifications(renderList = true) {
-        const uname = getPhase2ActiveUsername();
-        try {
-            const res = await fetch(`/api/notifications?username=${encodeURIComponent(uname)}&limit=50`);
-            const data = await res.json();
-            if (res.ok && data.status === 'success') {
-                cachedNotifications = Array.isArray(data.notifications) ? data.notifications : [];
-                updateBadge(data.unread_count);
-                updatePushStatusLabel(Boolean(data.push_subscribed));
-                if (renderList) renderNotificationFeed();
-            }
-        } catch (err) {
-            console.error('Failed to fetch notifications:', err);
-        }
+        // Phase 1 (2027 Architecture): Legacy /api/notifications pruned
+        return;
     }
 
     async function markNotificationRead(notificationId) {
