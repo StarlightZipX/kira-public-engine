@@ -35,10 +35,11 @@ def run_tests():
     plans_list = data.get("plans", [])
     plans = {p["plan_id"]: p for p in plans_list}
     assert "trial" in plans and "pro" in plans and "founder" in plans, f"Missing plans: {plans.keys()}"
-    assert plans["trial"]["price"] == 39
+    assert plans["trial"]["price"] == 0
+    assert plans["trial"]["duration_days"] == 30
     assert plans["pro"]["price"] == 129
     assert plans["founder"]["price"] == 499
-    print("  ✅ Plans validated: Starter (39฿), Pro (129฿), Founder (499฿)")
+    print("  ✅ Plans validated: Free Trial (0฿ / 30 วัน), Pro (129฿), Founder (499฿)")
     assert data.get('promptpay_name') == "นาย ศิวัช รอสวัสดิ์", f"Expected Boss name, got {data.get('promptpay_name')}"
     assert data.get('promptpay_number') == "004999252517585", f"Expected Boss PromptPay number, got {data.get('promptpay_number')}"
     assert data.get('promptpay_account') == "xxx-x-xx252-5", f"Expected Boss Account Number, got {data.get('promptpay_account')}"
@@ -131,10 +132,10 @@ def run_tests():
         assert "ยินดีต้อนรับสู่" in slip_data.get("welcome_message", "")
         print(f"  ✅ Validated slip blocked fake DUMMY_SLIP & activated AI-verified Order {order_id} (Plan: {slip_data.get('plan')})")
 
-    # 6. Pending Review + Admin Listing + Manual Approval Flow
+    # 6. Pending Review + Admin Listing + Manual Approval Flow (paid order)
     pend_user = f"sub_pend_{run_id}"
-    print(f"\n[6/10] Testing pending_review slip flow & GET /api/admin/subscription/orders...")
-    r_pend_ord = client.post("/api/subscription/create-order", json={"username": pend_user, "plan_id": "trial"})
+    print(f"\n[6/11] Testing pending_review slip flow & GET /api/admin/subscription/orders...")
+    r_pend_ord = client.post("/api/subscription/create-order", json={"username": pend_user, "plan_id": "pro"})
     pend_order_id = r_pend_ord.json()["order_id"]
     with patch("app._verify_slip_with_ai", new=AsyncMock(return_value={
         "status": "pending_review",
@@ -177,9 +178,9 @@ def run_tests():
     assert r_approve.status_code == 200, f"Approval failed: {r_approve.text}"
     appr_data = r_approve.json()
     assert appr_data.get("status") == "success"
-    assert appr_data.get("plan") == "trial"
+    assert appr_data.get("plan") == "pro"
     r_pend_status_after = client.get(f"/api/subscription/status/{pend_user}")
-    assert r_pend_status_after.json()["subscription"]["plan"] == "trial"
+    assert r_pend_status_after.json()["subscription"]["plan"] == "pro"
     print(f"  ✅ Pending order {pend_order_id} approved manually -> plan={appr_data.get('plan')}, expires={appr_data.get('expire_date')}")
 
     # 8. Verify Pro User Plan & Quota Upgrade
@@ -194,10 +195,10 @@ def run_tests():
     assert alice_sub["can_auto_draft"] is True
     print(f"  ✅ VIP Status Confirmed: badge={alice_sub['badge']}, Quota={alice_sub['daily_quota']}/day, Expire={alice_sub['expire_date']}")
 
-    # 9. Test Order Rejection Workflow
+    # 9. Test Order Rejection Workflow (paid order)
     bob_user = f"sub_bob_{run_id}"
-    print("\n[9/10] Testing Rejection Workflow for pending_review order...")
-    r_ord2 = client.post("/api/subscription/create-order", json={"username": bob_user, "plan_id": "trial"})
+    print("\n[9/11] Testing Rejection Workflow for pending_review order...")
+    r_ord2 = client.post("/api/subscription/create-order", json={"username": bob_user, "plan_id": "pro"})
     ord2_id = r_ord2.json()["order_id"]
     with patch("app._verify_slip_with_ai", new=AsyncMock(return_value={
         "status": "pending_review",
@@ -233,8 +234,48 @@ def run_tests():
     assert "สิทธิพิเศษเฉพาะสมาชิก Kira Pro" in chat_resp_text or "Virtual Boardroom" in chat_resp_text, f"Unexpected response: {chat_resp_text}"
     print("  ✅ Virtual Boardroom correctly paywalled for free users with upgrade recommendation")
 
+    # 11. 1-Month Free Trial Instant Activation & Anti-Abuse (1 Claim Per Account)
+    print("\n[11/11] Testing 1-Month (30-Day) 0-THB Instant Free Trial & 1-Claim Guard...")
+    guest_trial = f"guest_trial_{run_id}"
+    r_guest_claim = client.post("/api/subscription/create-order", json={"username": guest_trial, "plan_id": "trial"})
+    assert r_guest_claim.status_code == 401, f"Guest must be blocked (401) from free trial, got {r_guest_claim.status_code}"
+
+    from app import execute_query
+    trial_user = f"sub_trial_{run_id}"
+    execute_query(
+        "INSERT INTO users (username, password_hash, points, plan, subscription_status, trial_claimed) VALUES (?, 'x', 0, 'free', 'inactive', 0)",
+        (trial_user,),
+    )
+    r_claim = client.post("/api/subscription/claim-trial", json={"username": trial_user})
+    assert r_claim.status_code == 200, f"Free trial claim failed: {r_claim.text}"
+    claim_data = r_claim.json()
+    assert claim_data.get("instant_activated") is True
+    assert claim_data.get("amount") == 0
+    assert claim_data.get("days") == 30
+    assert claim_data.get("daily_quota") == 100
+    assert claim_data.get("badge") == "Free Trial"
+
+    r_trial_status = client.get(f"/api/subscription/status/{trial_user}")
+    assert r_trial_status.status_code == 200
+    tsub = r_trial_status.json()["subscription"]
+    assert tsub["plan"] == "trial"
+    assert tsub["badge"] == "Free Trial"
+    assert tsub["daily_quota"] == 100
+    assert tsub["days_left"] >= 29
+    assert tsub["trial_claimed"] is True
+    assert tsub["can_claim_trial"] is False
+
+    # Second claim MUST return 409 Conflict
+    r_claim_dup = client.post("/api/subscription/claim-trial", json={"username": trial_user})
+    assert r_claim_dup.status_code == 409, f"Duplicate trial claim must return 409, got {r_claim_dup.status_code}"
+
+    # Active paid Pro user MUST NOT be downgraded by trial claim (400)
+    r_pro_trial = client.post("/api/subscription/claim-trial", json={"username": alice_user})
+    assert r_pro_trial.status_code == 400, f"Active Pro user trial claim must return 400, got {r_pro_trial.status_code}"
+    print("  ✅ 1-Month Free Trial activated instantly (฿0 / 30 days / 100 msg/day), guest=401, duplicate=409, active Pro=400")
+
     print("\n==================================================")
-    print("🎉 ALL 10 SUBSCRIPTION & MONETIZATION TESTS PASSED!")
+    print("🎉 ALL 11 SUBSCRIPTION & MONETIZATION TESTS PASSED!")
     print("==================================================")
 
 if __name__ == "__main__":

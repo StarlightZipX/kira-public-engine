@@ -8966,10 +8966,40 @@ function initSubscriptionController() {
                 }
             }
 
-            // Check if user is Boss to show Admin Orders button
+    function updateTrialButtonState(sub) {
+        const trialBtns = document.querySelectorAll('.btn-select-plan[data-plan="trial"]');
+        trialBtns.forEach(b => {
+            if (sub && (sub.is_boss || (sub.is_active && (sub.plan === 'pro' || sub.plan === 'founder')))) {
+                b.disabled = true;
+                b.dataset.lockedClaimed = '1';
+                b.innerHTML = '<i class="fa-solid fa-crown"></i> <span>ใช้งานแพ็กเกจระดับสูงอยู่แล้ว</span>';
+                b.dataset.origHtml = b.innerHTML;
+            } else if (sub && sub.plan === 'trial' && sub.is_active) {
+                b.disabled = true;
+                b.dataset.lockedClaimed = '1';
+                b.innerHTML = '<i class="fa-solid fa-circle-check"></i> <span>กำลังใช้งานสิทธิ์ฟรี 1 เดือน</span>';
+                b.dataset.origHtml = b.innerHTML;
+            } else if (sub && sub.trial_claimed) {
+                b.disabled = true;
+                b.dataset.lockedClaimed = '1';
+                b.innerHTML = '<i class="fa-solid fa-check"></i> <span>รับสิทธิ์ทดลองใช้ฟรีไปแล้ว</span>';
+                b.dataset.origHtml = b.innerHTML;
+            } else {
+                b.disabled = false;
+                delete b.dataset.lockedClaimed;
+                b.innerHTML = '<span>รับสิทธิ์ทดลองใช้ฟรี 1 เดือน • ฿0</span> <i class="fa-solid fa-wand-magic-sparkles"></i>';
+                b.dataset.origHtml = b.innerHTML;
+            }
+        });
+    }
+
+    // Check if user is Boss to show Admin Orders button
             if (isBoss(user)) {
                 if (btnAdminOrders) btnAdminOrders.style.display = 'inline-flex';
                 checkAdminPendingCount();
+            }
+            if (data && data.subscription) {
+                updateTrialButtonState(data.subscription);
             }
             // Phase 1 (2027 Architecture): Legacy notifications & intake link refreshes removed
         } catch (e) {
@@ -8993,8 +9023,15 @@ function initSubscriptionController() {
 
     async function selectPlan(planId) {
         const user = currentUser || localStorage.getItem('kira_username');
-        if (!user) {
-            alert('กรุณาเข้าสู่ระบบก่อนทำการสั่งซื้อค่ะ');
+        const isGuestUser = !user || String(user).toLowerCase() === 'guest' || String(user).toLowerCase().startsWith('guest_');
+        if (isGuestUser) {
+            alert(planId === 'trial'
+                ? 'กรุณาสมัครสมาชิกหรือเข้าสู่ระบบก่อนรับสิทธิ์ทดลองใช้ฟรี 1 เดือนค่ะ'
+                : 'กรุณาเข้าสู่ระบบก่อนทำการสั่งซื้อค่ะ');
+            const subModal = document.getElementById('subscription-modal');
+            if (subModal) subModal.style.display = 'none';
+            const authModal = document.getElementById('auth-modal');
+            if (authModal) authModal.style.display = 'flex';
             return;
         }
 
@@ -9002,17 +9039,28 @@ function initSubscriptionController() {
         selectBtns.forEach(b => {
             if (!b.dataset.origHtml) b.dataset.origHtml = b.innerHTML;
             b.disabled = true;
-            b.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> กำลังสร้างคำสั่งซื้อ...';
+            b.innerHTML = planId === 'trial'
+                ? '<i class="fa-solid fa-spinner fa-spin"></i> กำลังเปิดสิทธิ์ทดลองใช้ฟรี...'
+                : '<i class="fa-solid fa-spinner fa-spin"></i> กำลังสร้างคำสั่งซื้อ...';
         });
 
         try {
-            const res = await fetch('/api/subscription/create-order', {
+            const endpoint = planId === 'trial' ? '/api/subscription/claim-trial' : '/api/subscription/create-order';
+            const res = await fetch(endpoint, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ username: user, plan_id: planId, payment_rail: selectedPaymentRail })
             });
             const data = await res.json();
             if (res.ok && data.status === 'success') {
+                if (data.instant_activated) {
+                    await refreshSubscriptionStatus();
+                    if (typeof loadUserProfile === 'function') {
+                        loadUserProfile();
+                    }
+                    alert(data.message || 'เปิดสิทธิ์ทดลองใช้ฟรี 1 เดือนสำเร็จทันทีค่ะ!');
+                    return;
+                }
                 if (activeOrderIdInput) activeOrderIdInput.value = data.order_id;
                 if (checkoutPlanTitle) checkoutPlanTitle.textContent = `${data.plan_name} (${data.days} วัน)`;
                 if (checkoutPlanPrice) checkoutPlanPrice.textContent = Number(data.amount).toFixed(2);
@@ -9022,7 +9070,7 @@ function initSubscriptionController() {
 
                 // Phase 2.4: Populate International Cross-Border QR / Wise / SWIFT pane
                 const intlInfo = data.international || {};
-                const usdMap = intlInfo.usd_approx || { trial: 1.15, pro: 3.80, founder: 14.50 };
+                const usdMap = intlInfo.usd_approx || { trial: 0.0, pro: 3.80, founder: 14.50 };
                 const normPlanKey = planId.includes('founder') ? 'founder' : (planId.includes('pro') ? 'pro' : 'trial');
                 const approxUsd = Number(usdMap[normPlanKey] || (Number(data.amount) / 34.0)).toFixed(2);
                 if (intlNameText && intlInfo.account_holder_en) {
@@ -9059,21 +9107,31 @@ function initSubscriptionController() {
                 resetSlipDropzone();
                 switchSubView('checkout');
             } else {
-                alert('ไม่สามารถสร้างคำสั่งซื้อได้: ' + (data.detail || data.message));
+                alert('ไม่สามารถดำเนินการได้: ' + (data.detail || data.message));
+                if (res.status === 401) {
+                    const subModal = document.getElementById('subscription-modal');
+                    if (subModal) subModal.style.display = 'none';
+                    const authModal = document.getElementById('auth-modal');
+                    if (authModal) authModal.style.display = 'flex';
+                }
             }
         } catch (e) {
             alert('เกิดข้อผิดพลาดในการเชื่อมต่อ: ' + e.message);
         } finally {
             selectBtns.forEach(b => {
+                if (b.dataset.lockedClaimed === '1') {
+                    b.disabled = true;
+                    return;
+                }
                 b.disabled = false;
                 if (b.dataset.origHtml) {
                     b.innerHTML = b.dataset.origHtml;
                 } else if (planId === 'trial') {
-                    b.innerHTML = '<span>เลือกแพ็กเกจ Trial</span> <i class="fa-solid fa-arrow-right"></i>';
+                    b.innerHTML = '<span>รับสิทธิ์ทดลองใช้ฟรี 1 เดือน • ฿0</span> <i class="fa-solid fa-wand-magic-sparkles"></i>';
                 } else if (planId === 'pro') {
-                    b.innerHTML = '<span>เลือกแพ็กเกจ Kira Pro</span> <i class="fa-solid fa-arrow-right"></i>';
+                    b.innerHTML = '<span>สมัคร Kira Pro • ฿129</span> <i class="fa-solid fa-arrow-right"></i>';
                 } else {
-                    b.innerHTML = '<span>เลือกแพ็กเกจ Founder Pass</span> <i class="fa-solid fa-arrow-right"></i>';
+                    b.innerHTML = '<span>สมัคร Founder Pass • ฿499</span> <i class="fa-solid fa-arrow-right"></i>';
                 }
             });
         }

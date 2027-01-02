@@ -113,11 +113,11 @@ def test_keyword_responses_and_logging():
         # Verify Consumer Protection: Absolutely NO false "Lifetime" or "ตลอดชีพ" claims
         assert "ตลอดชีพ" not in pay_reply, "Misleading lifetime claim found!"
         assert "Founder Lifetime" not in pay_reply, "Founder Lifetime label must not exist!"
-        assert "Starter Pass" in pay_reply and "39 บาท" in pay_reply, "Starter Pass 39 THB missing!"
+        assert "Free Trial" in pay_reply and "30 วัน" in pay_reply, "Free Trial 30 days missing!"
         assert "Kira Pro" in pay_reply and "129 บาท" in pay_reply, "Kira Pro 129 THB missing!"
         assert "Founder Pass" in pay_reply and "499 บาท" in pay_reply, "Founder Pass 499 THB missing!"
         assert "365 วัน" in pay_reply or "1 ปีเต็ม" in pay_reply, "Founder 365 days duration missing!"
-        print("  ✅ Truth-in-Advertising & Privacy Verified: 100% accurate plans (Starter 39, Pro 129, Founder 499/1yr - Zero Lifetime claims).")
+        print("  ✅ Truth-in-Advertising & Privacy Verified: 100% accurate plans (Free Trial 0฿/30d, Pro 129, Founder 499/1yr - Zero Lifetime claims).")
         
         # Test Web Keyword
         captured_replies.clear()

@@ -5,7 +5,14 @@
 - **Production Endpoint:** `https://kira-public-engine.onrender.com` (Auto-Deploy ผ่าน `origin/main`)
 - **กำหนดการ v3.0:** เตรียมปล่อย **Kira v3.0** ช่วง **ปีใหม่** ตามกำหนดการของบอส (คงสาย `v2.9.8` ไว้ในระหว่างนี้)
 
-## ✅ งานระดับจุลภาคที่เพิ่งทำเสร็จสมบูรณ์ (Kira 2027 / v3.0 — Phase 1: Modular Backend & Legacy Bloat Pruning)
+## ✅ งานระดับจุลภาคที่เพิ่งทำเสร็จสมบูรณ์ (อัปเกรดสิทธิ์ทดลองใช้ฟรีเป็น 1 เดือน / 30 วัน • ฿0)
+14. **Free Trial 1 เดือน (30 วัน • ฿0 • เปิดใช้ทันทีในคลิกเดียว จำกัด 1 บัญชี / 1 ครั้ง) (`app.py`, `routers/billing.py`, `routers/line_oa.py`, `templates/index.html`, `static/script.js`, `static/sw.js`, `test_subscription_suite.py`, `test_line_webhook.py`):**
+   - **Plan Schema & DB Migration:** เปลี่ยน `SUBSCRIPTION_PLANS["trial"]` จาก `Starter Pass (฿39 / 7 วัน)` เป็น **`Free Trial (1 เดือน)` (`฿0 / 30 วัน`, โควตา 100 ข้อความ/วัน + Virtual Boardroom 3 ครั้ง/วัน)**, เพิ่มคอลัมน์ `trial_claimed` บน `users`, เพิ่ม `has_user_claimed_free_trial()`, และส่ง `trial_claimed` + `can_claim_trial` ใน `get_user_plan_status()`
+   - **Instant 1-Click API & Anti-Abuse:** เพิ่ม `POST /api/subscription/claim-trial` (และให้ `/api/subscription/create-order` ที่ส่ง `plan_id="trial"` เรียก `_claim_free_trial_for_user()` โดยตรง) — เปิดใช้ทันทีไม่ต้องโอนเงิน/แนบสลิป, บล็อก Guest (`401`), กันรับซ้ำ (`409`), และกัน downgrade ผู้ที่ถือ `pro`/`founder` อยู่แล้ว (`400`) พร้อมคง `Kira Pro (฿129/30d)`, `Founder Pass (฿499/365d)` และบัญชี KBANK/PromptPay จริงของบอส 100%
+   - **UI, LINE OA & Cache Bump:** อัปเดตการ์ดแพ็กเกจหน้าเว็บ + ปุ่มสถานะ `updateTrialButtonState()`, ทำความสะอาด bullet `Omni-Task Matrix` ในการ์ด `Kira Pro` เป็น `สแกนสลิป & ลบพื้นหลัง`, อัปเดตข้อความ LINE OA, และอัปเกรด SW Cache เป็น `kira-ai-cache-v2.9.8-trial30d` (`?v=20270102_v298_trial30d`)
+   - **การทดสอบ:** `node --check` ผ่านทั้ง `script.js` & `sw.js`, `test_subscription_suite.py` **11/11**, `test_line_webhook.py` **ผ่านครบ**, `test_phase1_modular_suite.py` **5/5**, `test_auth_suite.py` **14/14**
+
+## ✅ งานก่อนหน้าในสาย v2.9.8 (Kira 2027 / v3.0 — Phase 1: Modular Backend & Legacy Bloat Pruning)
 13. **ผ่าตัดโครงสร้าง Backend เฟส 1 สู่สถาปัตยกรรมปี 2027 (`core/db.py`, `routers/*.py`, `app.py`, `templates/index.html`, `static/script.js`, `test_phase1_modular_suite.py`):**
    - **ย่อ `app.py` จาก `13,751 → 10,058 บรรทัด` (`-3,693 บรรทัด / -26.9%`):** แยก **`core/db.py`** (PostgreSQL + SQLite emergency failover) และแยก **5 Domain Routers**: `routers/study.py`, `routers/receipts.py` *(เก็บไว้ตามคำสั่งบอส)*, `routers/billing.py` *(คงบัญชี KBANK/PromptPay จริงของบอส 100%)*, `routers/share.py`, `routers/line_oa.py` พร้อมคง compatibility re-exports ใน `app.py`
    - **ตัดฟีเจอร์ส่วนเกินออก (404):** `tasks` (`Task Matrix`), `intake` (`External Intake / QR`), `notifications` (`Web Push`), `agent` (`Web Computer Use / OS Companion`), `ollama`, `mcp_hub`, `vault_sync`, `sovereign-status` — คง `GET /api/privacy/export-data` เฉพาะตารางที่ใช้งานจริง

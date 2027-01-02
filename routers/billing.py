@@ -237,6 +237,98 @@ async def get_subscription_status(username: str):
     return {"status": "success", "subscription": status, "recent_order": order_data}
 
 
+def _claim_free_trial_for_user(username: str) -> dict:
+    """เปิดสิทธิ์ทดลองใช้ฟรี 1 เดือน (30 วัน • ฿0) ทันทีโดยไม่ต้องโอนสลิป (จำกัด 1 บัญชี / 1 ครั้ง)"""
+    _app = _get_app()
+    clean_user = (username or "").strip()
+    if not clean_user or clean_user.lower() == "guest" or clean_user.lower().startswith("guest_"):
+        raise HTTPException(
+            status_code=401,
+            detail="กรุณาสมัครสมาชิกหรือเข้าสู่ระบบก่อนรับสิทธิ์ทดลองใช้ฟรี 1 เดือนค่ะ",
+        )
+
+    user_row = _app.execute_query(
+        "SELECT id, plan, plan_expire_date, subscription_status FROM users WHERE username=?",
+        (clean_user,),
+        fetch="one",
+    )
+    if not user_row:
+        raise HTTPException(
+            status_code=401,
+            detail="กรุณาสมัครสมาชิกหรือเข้าสู่ระบบก่อนรับสิทธิ์ทดลองใช้ฟรี 1 เดือนค่ะ",
+        )
+
+    if _app.has_user_claimed_free_trial(clean_user):
+        raise HTTPException(
+            status_code=409,
+            detail="บัญชีนี้เคยรับสิทธิ์ทดลองใช้ฟรี 1 เดือนไปแล้วค่ะ (จำกัด 1 บัญชี / 1 ครั้ง)",
+        )
+
+    cur_status = _app.get_user_plan_status(clean_user)
+    if cur_status.get("is_active") and cur_status.get("plan") in ("pro", "founder"):
+        raise HTTPException(
+            status_code=400,
+            detail="บัญชีของคุณมีแพ็กเกจระดับสูงเปิดใช้งานอยู่แล้วค่ะ",
+        )
+
+    tz = timezone(timedelta(hours=7))
+    now = datetime.now(tz)
+    expire_dt = now + timedelta(days=30)
+    now_str = now.strftime("%Y-%m-%d %H:%M:%S")
+    expire_str = expire_dt.strftime("%Y-%m-%d %H:%M:%S")
+    expire_display = expire_dt.strftime("%d/%m/%Y")
+    order_id = f"TRIAL-KIRA-{secrets.token_hex(4).upper()}"
+
+    try:
+        _app.execute_query(
+            "UPDATE users SET plan='trial', plan_expire_date=?, subscription_status='active', trial_claimed=1 WHERE username=?",
+            (expire_str, clean_user),
+        )
+    except Exception:
+        _app.execute_query(
+            "UPDATE users SET plan='trial', plan_expire_date=?, subscription_status='active' WHERE username=?",
+            (expire_str, clean_user),
+        )
+
+    _app.execute_query(
+        """
+        INSERT INTO subscription_orders (order_id, username, plan_type, plan_title, amount, duration_days, status, created_at, reviewed_at, ai_verified, ai_confidence, trans_ref)
+        VALUES (?, ?, 'trial', 'Free Trial (1 เดือน)', 0, 30, 'approved', ?, ?, 1, 1.0, 'FREE_TRIAL_30D')
+        """,
+        (order_id, clean_user, now_str, now_str),
+    )
+
+    plan_info = _app.SUBSCRIPTION_PLANS["trial"]
+    welcome_msg = (
+        f"เปิดสิทธิ์ทดลองใช้ฟรี 1 เดือน (**Free Trial**) สำเร็จเรียบร้อยแล้วค่ะ 🎉\n"
+        f"• โควตา 100 ข้อความ/วัน + Virtual Boardroom วันละ 3 ครั้ง\n"
+        f"• ใช้งานได้ถึงวันที่ {expire_display} (ครบกำหนดจะกลับเป็นแพ็กเกจ Free อัตโนมัติ ไม่มีการตัดเงิน)"
+    )
+    return {
+        "status": "success",
+        "instant_activated": True,
+        "order_id": order_id,
+        "order_status": "approved",
+        "plan": "trial",
+        "plan_name": plan_info["name"],
+        "badge": "Free Trial",
+        "days": 30,
+        "amount": 0,
+        "daily_quota": 100,
+        "expire_date": expire_str,
+        "expire_display": expire_display,
+        "trial_claimed": True,
+        "welcome_message": welcome_msg,
+        "message": welcome_msg,
+    }
+
+
+@billing_router.post("/api/subscription/claim-trial")
+async def claim_free_trial(req: SubscriptionOrderCreateRequest):
+    """รับสิทธิ์ทดลองใช้ฟรี 1 เดือน (30 วัน • ฿0) เปิดใช้ทันทีจำกัด 1 บัญชี / 1 ครั้ง"""
+    return _claim_free_trial_for_user(req.username)
+
+
 @billing_router.post("/api/subscription/create-order")
 async def create_subscription_order(req: SubscriptionOrderCreateRequest):
     """สร้างคำสั่งซื้อแพ็กเกจสมาชิกใหม่และออกรหัส Order พร้อมข้อมูล PromptPay QR จริงของบอส และช่องทางสากล"""
@@ -248,7 +340,7 @@ async def create_subscription_order(req: SubscriptionOrderCreateRequest):
     elif target_key in ("founder", "founder_yearly"):
         target_key = "founder_yearly"
     elif target_key == "trial":
-        target_key = "trial"
+        return _claim_free_trial_for_user(clean_user)
 
     plan_info = _app.SUBSCRIPTION_PLANS.get(target_key)
     if not plan_info:
@@ -377,8 +469,8 @@ async def upload_subscription_slip(req: SubscriptionSlipUploadRequest):
 
     expire_display = new_expire_dt.strftime("%d/%m/%Y")
     if target_plan == "trial":
-        welcome_msg = f"ยินดีต้อนรับสู่ **Starter Pass** นะคะ ระบบเปิดสิทธิ์โควตา 100 ข้อความ/วัน พร้อมฟังก์ชันสภาผู้บริหารและตัวช่วยร่างเอกสารให้เรียบร้อยแล้วค่ะ (ใช้งานได้ถึงวันที่ {expire_display})"
-        badge_name, quota = "Starter Pass", 100
+        welcome_msg = f"ยินดีต้อนรับสู่ **Free Trial (1 เดือน)** นะคะ ระบบเปิดสิทธิ์โควตา 100 ข้อความ/วัน พร้อมฟังก์ชันสภาผู้บริหารให้เรียบร้อยแล้วค่ะ (ใช้งานได้ถึงวันที่ {expire_display})"
+        badge_name, quota = "Free Trial", 100
     elif target_plan == "founder":
         welcome_msg = f"ขอบคุณสำหรับการสนับสนุน **Founder Pass** นะคะ สิทธิ์ระดับ Pro ตลอด 365 วัน (ถึงวันที่ {expire_display}) และ Founder Badge บนโปรไฟล์เปิดใช้งานเรียบร้อยแล้วค่ะ"
         badge_name, quota = "Founder Pass", 1000

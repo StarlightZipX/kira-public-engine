@@ -1663,6 +1663,10 @@ def init_db():
             execute_query("ALTER TABLE users ADD COLUMN subscription_status TEXT DEFAULT 'inactive'")
         except Exception:
             pass
+        try:
+            execute_query("ALTER TABLE users ADD COLUMN trial_claimed INTEGER DEFAULT 0")
+        except Exception:
+            pass
 
         try:
             db_ollama = execute_query("SELECT value FROM system_settings WHERE key_name='ollama_base_url'", fetch='one')
@@ -3079,21 +3083,23 @@ SUBSCRIPTION_PLANS = {
     "trial": {
         "id": "trial",
         "plan_id": "trial",
-        "name": "Starter Pass",
-        "price": 39,
-        "duration_days": 7,
-        "days": 7,
-        "badge": "Starter Pass",
-        "tag": "แพ็กเกจเริ่มต้น • 7 วัน",
+        "name": "Free Trial (1 เดือน)",
+        "price": 0,
+        "duration_days": 30,
+        "days": 30,
+        "badge": "Free Trial",
+        "tag": "ทดลองใช้ฟรี • 30 วัน",
         "daily_quota": 100,
+        "is_free_trial": True,
+        "one_time_per_account": True,
         "popular": False,
-        "description": "สำหรับทดลองใช้งานต่อเนื่องแบบเต็มฟังก์ชันตลอด 1 สัปดาห์",
+        "description": "ทดลองใช้งานต่อเนื่องแบบเต็มฟังก์ชันฟรี 1 เดือนเต็ม (จำกัด 1 บัญชี / 1 ครั้ง)",
         "features": [
-            "โควตา 100 ข้อความต่อวัน นาน 7 วันเต็ม",
+            "โควตา 100 ข้อความต่อวัน ฟรีตลอด 30 วัน (1 เดือน)",
             "เข้าถึง Virtual Boardroom (สภา 4 ผู้บริหาร) วันละ 3 ครั้ง",
-            "ตัวช่วยร่างเอกสารงานเริ่มต้น (Auto-Draft) วันละ 3 ชิ้นงาน",
-            "พรีวิวโค้ดและผังงานสด (Live Canvas & Flowchart)",
-            "ไม่ต่ออายุอัตโนมัติ ไม่ผูกบัตร หมดอายุกลับเป็น Free"
+            "พรีวิวโค้ดและผังงานสด (Live Canvas & Study Hub)",
+            "กดรับสิทธิ์เปิดใช้ทันที ไม่ต้องโอนเงิน ไม่ต้องแนบสลิป",
+            "จำกัด 1 บัญชีต่อ 1 สิทธิ์ • หมดอายุกลับเป็น Free อัตโนมัติ"
         ]
     },
     "pro": {
@@ -3170,8 +3176,30 @@ INTERNATIONAL_BANK_DETAILS = {
         "Alipay+ / WeChat Pay Cross-Border"
     ],
     "wise_supported": True,
-    "usd_approx": {"trial": 1.15, "pro": 3.80, "founder": 14.50}
+    "usd_approx": {"trial": 0.0, "pro": 3.80, "founder": 14.50}
 }
+
+def has_user_claimed_free_trial(uname: str) -> bool:
+    clean_user = (uname or "").strip()
+    if not clean_user or clean_user.lower() == "guest" or clean_user.lower().startswith("guest_"):
+        return False
+    try:
+        r_user = execute_query("SELECT trial_claimed FROM users WHERE username=?", (clean_user,), fetch='one')
+        if r_user and int(r_user[0] or 0) >= 1:
+            return True
+    except Exception:
+        pass
+    try:
+        r_ord = execute_query(
+            "SELECT id FROM subscription_orders WHERE username=? AND plan_type='trial' AND amount=0 AND status='approved' LIMIT 1",
+            (clean_user,),
+            fetch='one'
+        )
+        if r_ord:
+            return True
+    except Exception:
+        pass
+    return False
 
 def get_user_plan_status(uname: str) -> dict:
     clean_user = (uname or "").strip()
@@ -3183,6 +3211,8 @@ def get_user_plan_status(uname: str) -> dict:
             "is_active": True,
             "is_active_pro": True,
             "is_boss": True,
+            "trial_claimed": True,
+            "can_claim_trial": False,
             "daily_quota": 999999,
             "can_access_boardroom": True,
             "can_auto_draft": True,
@@ -3198,7 +3228,8 @@ def get_user_plan_status(uname: str) -> dict:
                 "public_intake": True
             }
         }
-        
+
+    is_guest = (not clean_user) or clean_user.lower() == "guest" or clean_user.lower().startswith("guest_")
     row = execute_query("SELECT plan, plan_expire_date, subscription_status FROM users WHERE username=?", (clean_user,), fetch='one')
     if not row:
         return {
@@ -3208,6 +3239,8 @@ def get_user_plan_status(uname: str) -> dict:
             "is_active": False,
             "is_active_pro": False,
             "is_boss": False,
+            "trial_claimed": False,
+            "can_claim_trial": False,
             "daily_quota": 15,
             "can_access_boardroom": False,
             "can_auto_draft": False,
@@ -3256,7 +3289,7 @@ def get_user_plan_status(uname: str) -> dict:
     elif plan == "pro":
         badge = "Kira Pro"
     elif plan == "trial":
-        badge = "Starter Pass"
+        badge = "Free Trial"
         
     plan_info = SUBSCRIPTION_PLANS.get(plan) or SUBSCRIPTION_PLANS.get(f"{plan}_monthly") or {}
     
@@ -3283,6 +3316,9 @@ def get_user_plan_status(uname: str) -> dict:
         boardroom_limit = 0
         autodraft_limit = 0
     
+    trial_claimed = has_user_claimed_free_trial(clean_user)
+    can_claim_trial = bool((not is_guest) and (not trial_claimed) and not (is_active and plan in ("pro", "founder")))
+
     return {
         "plan": plan,
         "plan_name": plan_info.get("name", "Free Member" if plan == "free" else plan.capitalize()),
@@ -3290,6 +3326,8 @@ def get_user_plan_status(uname: str) -> dict:
         "is_active": is_active,
         "is_active_pro": is_active,
         "is_boss": False,
+        "trial_claimed": trial_claimed,
+        "can_claim_trial": can_claim_trial,
         "daily_quota": daily_quota,
         "boardroom_limit": boardroom_limit,
         "autodraft_limit": autodraft_limit,
