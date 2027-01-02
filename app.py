@@ -611,6 +611,19 @@ async def get_system_version():
     }, headers={"Cache-Control": "no-store, no-cache, must-revalidate"})
 
 # --- Autonomous Keep-Alive & Server Health Guard ---
+# --- Hyper-Agentic Orchestrator (v1.0 — Plan -> Parallel Gather -> Execute -> Verify/Repair) ---
+try:
+    from core.agentic_orchestrator import (
+        classify_and_plan_turn, update_step_status, format_agent_steps_tag,
+        build_execution_blueprint_directive, gather_parallel_turn_evidence,
+        apply_deterministic_fixes, verify_deliverable, record_auto_repair,
+        build_self_repair_prompts, get_agentic_engine_status, safe_async_thread,
+    )
+    AGENTIC_ENGINE_AVAILABLE = True
+except Exception as _e_agentic_imp:
+    print("Agentic Orchestrator import notice:", _e_agentic_imp)
+    AGENTIC_ENGINE_AVAILABLE = False
+
 @app.get("/api/health")
 async def health_check():
     db_ok = True
@@ -644,6 +657,13 @@ async def health_check():
         heart_info = kira_heart_engine.get_heart_engine_status()
     except Exception as e:
         heart_info = {"active": False, "error": str(e)}
+
+    agentic_info = {"active": False}
+    try:
+        if AGENTIC_ENGINE_AVAILABLE:
+            agentic_info = get_agentic_engine_status()
+    except Exception as e:
+        agentic_info = {"active": False, "error": str(e)}
     
     db_label = "disconnected"
     if db_ok:
@@ -667,10 +687,12 @@ async def health_check():
         },
         "discord_bot": discord_info,
         "heart_engine": heart_info,
+        "agentic_engine": agentic_info,
         "living_knowledge": knowledge_info,
         "study_copilot": "ready",
         "architecture": {
             "phase": "2027-phase-1-modular",
+            "agentic_orchestrator": "v1.0-plan-parallel-execute-verify",
             "routers": ["study", "receipts", "billing", "share", "line_oa", "rag", "living_knowledge"],
             "pruned_legacy": ["tasks", "intake", "notifications", "agent", "ollama", "mcp_hub", "vault_sync"],
         }
@@ -1403,10 +1425,12 @@ def sanitize_ai_reply_for_chat(text: str, user_query: str = "") -> str:
         return ""
     import re
 
-    # 1. ลบ Thinking Blocks รูปแบบต่างๆ (รวมถึง multiline)
+    # 1. ลบ Thinking Blocks รูปแบบต่างๆ (รวมถึง multiline) และ UI Metadata Tags
     thinking_block_patterns = [
         r'\[THINKING\].*?\[/THINKING\]',
         r'\[THINKING_START\].*?\[THINKING_END\]',
+        r'\[AGENT_STEPS_JSON\].*?\[/AGENT_STEPS_JSON\]',
+        r'\[SOURCES_JSON\].*?\[/SOURCES_JSON\]',
         r'<think>.*?</think>',
         r'<thought>.*?</thought>',
         r'<reasoning>.*?</reasoning>',
@@ -1417,10 +1441,12 @@ def sanitize_ai_reply_for_chat(text: str, user_query: str = "") -> str:
     for pat in thinking_block_patterns:
         cleaned = re.sub(pat, '', cleaned, flags=re.DOTALL | re.IGNORECASE)
 
-    # 2. ลบ Unclosed thinking tag ที่อาจค้างอยู่จนจบข้อความ (ป้องกันความในใจภาษาอังกฤษรั่วไหลเมื่อชนเพดาน Token)
+    # 2. ลบ Unclosed thinking/metadata tag ที่อาจค้างอยู่จนจบข้อความ (ป้องกันความในใจภาษาอังกฤษหรือ JSON รั่วไหล)
     unclosed_patterns = [
         r'\[THINKING\].*\Z',
         r'\[THINKING_START\].*\Z',
+        r'\[AGENT_STEPS_JSON\].*\Z',
+        r'\[SOURCES_JSON\].*\Z',
         r'<think>.*\Z',
         r'<thought>.*\Z',
         r'<reasoning>.*\Z',
@@ -1433,6 +1459,10 @@ def sanitize_ai_reply_for_chat(text: str, user_query: str = "") -> str:
         r'\[THINKING_DONE\]',
         r'\[/THINKING\]',
         r'\[THINKING\]',
+        r'\[/AGENT_STEPS_JSON\]',
+        r'\[AGENT_STEPS_JSON\]',
+        r'\[/SOURCES_JSON\]',
+        r'\[SOURCES_JSON\]',
         r'\[/THINKING_START\]',
         r'\[THINKING_START\]',
         r'\[/THINKING_END\]',
@@ -9475,30 +9505,12 @@ async def chat_endpoint(req: ChatRequest, request: Request):
     else:
         raw_user_query_with_doc = raw_user_query
 
-    try:
-        rag_context, rag_hits_meta = build_rag_citation_prompt(
-            username=uname,
-            query=raw_user_query,
-            top_k=4,
-            min_score=0.16,
-        )
-    except Exception as _e_rag_q:
-        print("Semantic RAG Vault Query Notice:", _e_rag_q)
-    # ---------------------------------------------------------------------------------------
-
-    # ------------------ Knowledge Graph Memory & Continuous Living Knowledge ----------------
-    graph_memory_ctx = _get_graph_memory_context(uname, raw_user_query)
-    living_ctx, living_hits_meta = ("", [])
-    try:
-        living_ctx, living_hits_meta = build_living_knowledge_context(
-            query=raw_user_query,
-            username=uname,
-            include_telemetry=True,
-            top_k=4,
-        )
-    except Exception as _e_lk_q:
-        print("Living Knowledge Query Notice:", _e_lk_q)
-    # --------------------------------------------------------------------------------------
+    # Parallelize RAG, Graph Memory, and Continuous Living Knowledge retrieval concurrently
+    (rag_context, rag_hits_meta), graph_memory_ctx, (living_ctx, living_hits_meta) = await asyncio.gather(
+        safe_async_thread(build_rag_citation_prompt, ("", []), uname, raw_user_query, 4, 0.16),
+        safe_async_thread(_get_graph_memory_context, "", uname, raw_user_query),
+        safe_async_thread(build_living_knowledge_context, ("", []), raw_user_query, uname, True, 4),
+    )
 
     llm_turn_input = raw_user_query_with_doc
     if living_ctx:
@@ -9550,29 +9562,81 @@ async def chat_endpoint(req: ChatRequest, request: Request):
             
             force_web_search = bool(getattr(req, "web_search", False))
             deep_mode = bool(getattr(req, "deep_research", False))
-            
-            search_term = ""
-            if not force_web_search:
-                search_term = await asyncio.to_thread(_decide_search, user_input)
-            
+
+            # --- ⚡ Kira Hyper-Agentic Engine: Adaptive Plan-Execute Triage ---
+            plan_state = None
+            if AGENTIC_ENGINE_AVAILABLE:
+                plan_state = classify_and_plan_turn(
+                    user_input=user_input,
+                    model_version=model_version,
+                    flavor=flavor,
+                    force_web_search=force_web_search,
+                    has_image=bool(req.image_base64),
+                    has_file=bool(req.file_base64 and req.file_name),
+                    ui_lang=ui_lang,
+                )
+                if plan_state["should_emit_steps"]:
+                    update_step_status(plan_state, "plan", "done", f"{len(plan_state['sub_goals'])} sub-goal(s)")
+                    update_step_status(plan_state, "gather", "in_progress")
+                    yield format_agent_steps_tag(plan_state)
+
             temp_history = history.copy()
             if req.image_base64 and temp_history:
                 temp_history[-1] = HumanMessage(content=[
                     {"type": "text", "text": llm_turn_input},
                     {"type": "image_url", "image_url": {"url": req.image_base64}},
                 ])
-            
-            # --- 🌐 Phase 1: Realtime Autonomous Web Search Trigger ---
-            if force_web_search or search_term:
-                q_for_search = search_term if search_term else user_input
-                yield f"[THINKING]🌐 กำลังค้นคว้าและสำรวจข้อมูลสดจากอินเทอร์เน็ต: \"{q_for_search}\"...[/THINKING]"
-                dossier_text, web_sources = await asyncio.to_thread(_perform_autonomous_deep_search, q_for_search, deep_mode)
-                if web_sources:
-                    yield f"[SOURCES_JSON]{json.dumps({'sources': web_sources}, ensure_ascii=False)}[/SOURCES_JSON]"
-                    domains_str = ", ".join([s.get('domain', '') for s in web_sources[:3] if s.get('domain')])
-                    yield f"[THINKING]🌐 ค้นพบ {len(web_sources)} แหล่งข้อมูลสด ({domains_str})... สังเคราะห์ข้อเท็จจริงเรียบร้อย[/THINKING]"
-                if dossier_text:
-                    temp_history.insert(-1, SystemMessage(content=dossier_text))
+
+            # --- 💗 Kira Living Heart Engine (Web + Discord Dual-Channel Presence) ---
+            try:
+                import kira_heart_engine as _khe_web
+                heart_user_key = f"web:{uname}"
+                heart_scope_key = f"web:{session_key}"
+                heart_ctx, _ = _khe_web.process_interaction_and_build_context(
+                    user_query=raw_user_query,
+                    author_name=uname,
+                    user_key=heart_user_key,
+                    scope_key=heart_scope_key,
+                    is_boss=is_boss_user,
+                    is_deep_analytical=bool(plan_state and plan_state.get("mode") == "agentic_plan_execute"),
+                    channel_type="web",
+                    persist=False,
+                    db_executor=execute_query,
+                )
+                if heart_ctx:
+                    temp_history.insert(-1, SystemMessage(content="\n" + heart_ctx))
+                if uname and uname.lower() != "guest":
+                    asyncio.create_task(asyncio.to_thread(_khe_web.persist_user_profile, heart_user_key, execute_query))
+            except Exception as _he_web_err:
+                print("Web Heart Engine notice:", _he_web_err)
+
+            # --- 🌐 Phase 1: Parallel Evidence Fan-Out (Web Search + Multi-URL Scrape + Weather) ---
+            if AGENTIC_ENGINE_AVAILABLE:
+                evidence = await gather_parallel_turn_evidence(
+                    user_input=user_input, force_web_search=force_web_search, deep_mode=deep_mode,
+                    urls=plan_state.get("urls") if plan_state else None, decide_search_fn=_decide_search,
+                    deep_search_fn=_perform_autonomous_deep_search, scrape_url_fn=_scrape_url,
+                    weather_fn=_fetch_weather, max_urls=3,
+                )
+                for _tlog in evidence.thinking_logs:
+                    yield f"[THINKING]{_tlog}[/THINKING]"
+                if evidence.web_sources:
+                    yield f"[SOURCES_JSON]{json.dumps({'sources': evidence.web_sources}, ensure_ascii=False)}[/SOURCES_JSON]"
+                if evidence.web_dossier:
+                    temp_history.insert(-1, SystemMessage(content=evidence.web_dossier))
+                if evidence.weather_ctx:
+                    temp_history.insert(-1, SystemMessage(content=evidence.weather_ctx))
+                for _u, _scraped in evidence.scraped_urls:
+                    temp_history.insert(-1, SystemMessage(content=f"\n[เนื้อหาจากเว็บไซต์ {_u}]:\n{_scraped}\n(Instruction: ใช้ข้อมูลนี้ตอบคำถามให้ครบถ้วน)"))
+                    asyncio.create_task(asyncio.to_thread(ingest_url_knowledge, _u, _scraped, "", uname, None, is_boss_user))
+                if plan_state and plan_state["should_emit_steps"]:
+                    gather_detail = evidence.summary_badge or ("RAG + Living Knowledge" if (rag_hits_meta or living_hits_meta) else "Context Ready")
+                    update_step_status(plan_state, "gather", "done", gather_detail)
+                    update_step_status(plan_state, "execute", "in_progress")
+                    yield format_agent_steps_tag(plan_state)
+                    blueprint = build_execution_blueprint_directive(plan_state, ui_lang=ui_lang)
+                    if blueprint:
+                        temp_history.insert(-1, SystemMessage(content="\n" + blueprint))
 
             # Slash Commands Injection
             if user_input.startswith("/แปลภาษา"):
@@ -9581,35 +9645,6 @@ async def chat_endpoint(req: ChatRequest, request: Request):
             elif user_input.startswith("/สรุป"):
                 yield "[THINKING]กำลังสรุปประเด็นสำคัญ...[/THINKING]"
                 temp_history.insert(-1, SystemMessage(content="[คำสั่งพิเศษจากบอส]: ให้สรุปใจความสำคัญของข้อความที่ตามหลังคำสั่งให้สั้น กระชับ และเข้าใจง่ายที่สุดในรูปแบบ Bullet points"))
-                
-            # Weather Check
-            if any(w in user_input for w in ["สภาพอากาศ", "พยากรณ์อากาศ", "อุณหภูมิ", "ฝนจะตก", "ฝนตกไหม"]):
-                yield "[THINKING]กำลังตรวจสอบข้อมูลสภาพอากาศแบบเรียลไทม์...[/THINKING]"
-                
-                weather_ctx = await asyncio.to_thread(_fetch_weather, user_input)
-                if weather_ctx:
-                    temp_history.insert(-1, SystemMessage(content=weather_ctx))
-                    yield "[THINKING]รับข้อมูลสภาพอากาศเรียบร้อย[/THINKING]"
-
-            import re
-            urls = re.findall(r'(https?://[^\s]+)', user_input)
-            if urls:
-                url_to_scrape = urls[0]
-                yield f"[THINKING]กำลังอ่านเนื้อหาจากเว็บไซต์: {url_to_scrape}[/THINKING]"
-                
-                scraped_text = await asyncio.to_thread(_scrape_url, url_to_scrape)
-                if scraped_text:
-                    temp_history.insert(-1, SystemMessage(content=f"\n[เนื้อหาจากเว็บไซต์ {url_to_scrape}]:\n{scraped_text}\n(Instruction: ใช้ข้อมูลนี้ตอบคำถามให้ครบถ้วน)"))
-                    asyncio.create_task(asyncio.to_thread(
-                        ingest_url_knowledge,
-                        url_to_scrape,
-                        scraped_text,
-                        "",
-                        uname,
-                        None,
-                        is_boss_user,
-                    ))
-                    yield "[THINKING]อ่านข้อมูลเว็บไซต์และบันทึกเข้าฐานความรู้สดเรียบร้อย[/THINKING]"
 
             if req.image_base64:
                 yield "[THINKING]กำลังวิเคราะห์องค์ประกอบภาพ โค้ด และ UI/UX เชิงลึก...[/THINKING]"
@@ -9686,6 +9721,8 @@ async def chat_endpoint(req: ChatRequest, request: Request):
                     clean_content = re.sub(r'👑 \*\*\[Kira 1\.3 APEX\]\*\*\n\n', '', clean_content)
                     clean_content = re.sub(r'🤖 \*\*\[Kira 1\.0\]\*\*\n\n', '', clean_content)
                     clean_content = re.sub(r'\*\(\🌐 กำลัง.*?\.\.\.\)\*\n\n', '', clean_content)
+                    clean_content = re.sub(r'\[AGENT_STEPS_JSON\][\s\S]*?\[/AGENT_STEPS_JSON\]', '', clean_content)
+                    clean_content = re.sub(r'\[SOURCES_JSON\][\s\S]*?\[/SOURCES_JSON\]', '', clean_content)
                     clean_history.append(AIMessage(content=clean_content))
                 else:
                     clean_history.append(msg)
@@ -9720,6 +9757,41 @@ async def chat_endpoint(req: ChatRequest, request: Request):
                             "Kira Neural Resilience Shield" in str(getattr(c, "content", c))
                             for c in chunks
                         )
+
+                        # --- 🛡️ Kira Hyper-Agentic Deterministic Verification & 1-Pass Self-Repair Gate ---
+                        if AGENTIC_ENGINE_AVAILABLE and not is_emergency_shield_reply and chunks:
+                            candidate_raw = "".join(str(getattr(c, "content", c)) for c in chunks)
+                            fixed_raw, _ = apply_deterministic_fixes(candidate_raw)
+                            sanitized_candidate = sanitize_ai_reply_for_chat(fixed_raw, user_input)
+                            ver_report = verify_deliverable(sanitized_candidate, user_input)
+                            if plan_state and plan_state["should_emit_steps"]:
+                                update_step_status(plan_state, "execute", "done")
+                                update_step_status(plan_state, "verify", "in_progress")
+                                yield format_agent_steps_tag(plan_state)
+                            final_badge = ver_report.get("badge", "Verified")
+                            if not ver_report.get("passed", True):
+                                rep_sys, rep_usr = build_self_repair_prompts(user_input, sanitized_candidate, ver_report.get("issues", []), ui_lang)
+                                repair_model = PREFERRED_FLASH if preferred_model != PREFERRED_FLASH else PREFERRED_PRO
+                                try:
+                                    rep_ok, rep_chunks, _ = await _try_all_keys_and_models([SystemMessage(content=rep_sys), HumanMessage(content=rep_usr)], repair_model, ui_lang=ui_lang)
+                                    rep_raw = "".join(str(getattr(c, "content", c)) for c in rep_chunks) if (rep_ok and rep_chunks) else ""
+                                    if rep_raw.strip() and "Kira Neural Resilience Shield" not in rep_raw:
+                                        rep_fixed, _ = apply_deterministic_fixes(rep_raw)
+                                        rep_ver = verify_deliverable(sanitize_ai_reply_for_chat(rep_fixed, user_input), user_input)
+                                        chunks, final_badge = [rep_fixed], ("Self-Repaired & Verified" if rep_ver.get("passed") else "Repaired")
+                                        record_auto_repair()
+                                    elif fixed_raw != candidate_raw:
+                                        chunks = [fixed_raw]
+                                except Exception as _rep_err:
+                                    print("Agentic self-repair critic notice:", _rep_err)
+                                    chunks = [fixed_raw] if fixed_raw != candidate_raw else chunks
+                            elif fixed_raw != candidate_raw:
+                                chunks = [fixed_raw]
+                            if plan_state and plan_state["should_emit_steps"]:
+                                plan_state["badge"], plan_state["verification"] = final_badge, ver_report
+                                update_step_status(plan_state, "verify", "done", final_badge)
+                                yield format_agent_steps_tag(plan_state)
+
                         if agent_loop_count > 1:
                             yield "\n*(📝 คิระกำลังประมวลผลลัพธ์...)*\n\n"
                             full_response += "\n*(📝 คิระกำลังประมวลผลลัพธ์...)*\n\n"

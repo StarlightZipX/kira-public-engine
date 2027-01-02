@@ -1,11 +1,19 @@
 # 🧠 KIRA AI SYSTEM - CURRENT TASK & LIVING STATE ANCHOR
 
 ## 🚀 สถานะล่าสุด (Active Build: Kira v2.9.8 Production)
-- **Active Version:** `v2.9.8` (`KIRA_SYSTEM_VERSION = "2.9.8"`, SW Cache `kira-ai-cache-v2.9.8-polish`)
+- **Active Version:** `v2.9.8` (`KIRA_SYSTEM_VERSION = "2.9.8"`, SW Cache `kira-ai-cache-v2.9.8-agentic`)
 - **Production Endpoint:** `https://kira-public-engine.onrender.com` (Auto-Deploy ผ่าน `origin/main`)
 - **กำหนดการ v3.0:** เตรียมปล่อย **Kira v3.0** ช่วง **ปีใหม่** ตามกำหนดการของบอส (คงสาย `v2.9.8` ไว้ในระหว่างนี้)
 
-## ✅ งานระดับจุลภาคที่เพิ่งทำเสร็จสมบูรณ์ (อัปเกรดสิทธิ์ทดลองใช้ฟรีเป็น 1 เดือน / 30 วัน • ฿0)
+## ✅ งานระดับจุลภาคที่เพิ่งทำเสร็จสมบูรณ์ (Kira Hyper-Agentic Engine v1.0 — Antigravity Core + Web Living Heart)
+15. **Kira Hyper-Agentic Engine v1.0 (`core/agentic_orchestrator.py`, `app.py`, `discord_bot.py`, `kira_heart_engine.py`, `static/script.js`, `static/style.css`, `templates/index.html`, `static/sw.js`, `test_agentic_orchestrator_suite.py`):**
+   - **Adaptive Plan-Execute Triage (`classify_and_plan_turn`):** แยกงานคุยทั่วไป (`fast_direct` < 0.2 ms, ไม่มี step clutter) ออกจากงานซับซ้อน/เขียนโค้ด/เปรียบเทียบ/Multi-URL/มีไฟล์ (`agentic_plan_execute`) พร้อมแตก `sub_goals` อัตโนมัติและส่ง Execution Blueprint
+   - **Parallel Evidence & Memory Fan-Out (`asyncio.gather`):** ดึง RAG + Graph Memory + Living Knowledge พร้อมกันคู่ขนาน และรัน Web Search + Multi-URL Scraping (อ่านพร้อมกันสูงสุด **3 URLs!**) + Weather พร้อมกันแทนการรอทีละตัว
+   - **Deterministic Verifier & 1-Pass Cross-Model Self-Repair Gate (`apply_deterministic_fixes`, `verify_deliverable`, `build_self_repair_prompts`):** ปิด code fence ที่ค้างและครอบ `""` ให้ label ของ Mermaid อัตโนมัติ, ตรวจ `ast.parse` ของ Python, `json.loads` ของ JSON/Chart, หัว/วงเล็บของ Mermaid, และตรวจจับกรณีผู้ใช้ขอโค้ดแต่ไม่ส่งโค้ด หากพบข้อผิดพลาดจะส่งซ่อมด้วย Critic 1 รอบก่อนส่งถึงผู้ใช้ (เชื่อมทั้ง Web `/api/chat` และ Discord Stage-2 Reviewer)
+   - **Web + Discord Living Heart Fusion & Live Step Checklist UI:** เปิดใช้งาน `kira_heart_engine` ครบทั้ง `["discord", "web"]`, เพิ่มการ์ด `.kira-agentic-steps-card` (`[AGENT_STEPS_JSON]`) ที่แสดงความคืบหน้าสด `Plan → Parallel Gather → Synthesize → Verify` และยุบเป็น badge สรุป (`Python AST Verified` / `Self-Repaired & Verified`) เมื่อตอบจบ, รายงาน `agentic_engine` ใน `/api/health`, และอัปเกรด SW Cache เป็น `kira-ai-cache-v2.9.8-agentic` (`?v=20270102_v298_agentic`)
+   - **การทดสอบ:** `test_agentic_orchestrator_suite.py` **6/6**, `test_phase1_modular_suite.py` **5/5** (`app.py` คุม < 10,200 บรรทัด), `test_heart_engine_suite.py` **5/5**, `test_subscription_suite.py` **11/11**, `test_discord_intelligence_suite.py` **ผ่านครบ**, `test_memory_hygiene_suite.py` **4/4**, `test_pwa_pdf_suite.py` **ผ่านครบ**, `test_line_webhook.py` **ผ่านครบ**, `node --check static/script.js` **ผ่าน**
+
+## ✅ งานก่อนหน้าในสาย v2.9.8 (อัปเกรดสิทธิ์ทดลองใช้ฟรีเป็น 1 เดือน / 30 วัน • ฿0)
 14. **Free Trial 1 เดือน (30 วัน • ฿0 • เปิดใช้ทันทีในคลิกเดียว จำกัด 1 บัญชี / 1 ครั้ง) (`app.py`, `routers/billing.py`, `routers/line_oa.py`, `templates/index.html`, `static/script.js`, `static/sw.js`, `test_subscription_suite.py`, `test_line_webhook.py`):**
    - **Plan Schema & DB Migration:** เปลี่ยน `SUBSCRIPTION_PLANS["trial"]` จาก `Starter Pass (฿39 / 7 วัน)` เป็น **`Free Trial (1 เดือน)` (`฿0 / 30 วัน`, โควตา 100 ข้อความ/วัน + Virtual Boardroom 3 ครั้ง/วัน)**, เพิ่มคอลัมน์ `trial_claimed` บน `users`, เพิ่ม `has_user_claimed_free_trial()`, และส่ง `trial_claimed` + `can_claim_trial` ใน `get_user_plan_status()`
    - **Instant 1-Click API & Anti-Abuse:** เพิ่ม `POST /api/subscription/claim-trial` (และให้ `/api/subscription/create-order` ที่ส่ง `plan_id="trial"` เรียก `_claim_free_trial_for_user()` โดยตรง) — เปิดใช้ทันทีไม่ต้องโอนเงิน/แนบสลิป, บล็อก Guest (`401`), กันรับซ้ำ (`409`), และกัน downgrade ผู้ที่ถือ `pro`/`founder` อยู่แล้ว (`400`) พร้อมคง `Kira Pro (฿129/30d)`, `Founder Pass (฿499/365d)` และบัญชี KBANK/PromptPay จริงของบอส 100%

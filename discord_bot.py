@@ -101,6 +101,14 @@ except Exception:
     kira_heart_engine = None
     HEART_ENGINE_AVAILABLE = False
 
+try:
+    from core.agentic_orchestrator import apply_deterministic_fixes, verify_deliverable
+    AGENTIC_VERIFIER_AVAILABLE = True
+except Exception:
+    apply_deterministic_fixes = None
+    verify_deliverable = None
+    AGENTIC_VERIFIER_AVAILABLE = False
+
 def clean_discord_reply(text: str, user_query: str = "") -> str:
     """ทำความสะอาดข้อความอย่างสมบูรณ์แบบ ลบ [THINKING], <think>, [SOURCES_JSON], [SWARM_], และลบลิงก์ขยะหากไม่ได้ร้องขอ"""
     if not text:
@@ -921,10 +929,21 @@ async def query_kira_engine(user_query: str, author_name: str, channel_id: int =
             if success and chunks:
                 raw_reply = "".join(chunks)
 
-                # Stage 2: Cross-Model Critical Peer Review & Conciseness Refinement สำหรับโจทย์คิดวิเคราะห์ลึก
+                # Deterministic AST/JSON/Mermaid fast-fix & verification gate
+                _ver_issues = []
+                if AGENTIC_VERIFIER_AVAILABLE and apply_deterministic_fixes and verify_deliverable:
+                    try:
+                        raw_reply, _ = apply_deterministic_fixes(raw_reply)
+                        _ver = verify_deliverable(clean_discord_reply(raw_reply, user_query), user_query)
+                        if not _ver.get("passed", True):
+                            _ver_issues = _ver.get("issues") or []
+                    except Exception as _dv_err:
+                        print("Discord deterministic verifier notice:", _dv_err)
+
+                # Stage 2: Cross-Model Critical Peer Review & Self-Repair สำหรับโจทย์คิดวิเคราะห์ลึกหรือเมื่อตรวจพบ Syntax Error
                 is_shield_msg = "Kira Neural Resilience" in raw_reply
                 if (
-                    is_deep_analytical
+                    (is_deep_analytical or bool(_ver_issues))
                     and not is_shield_msg
                     and not has_stale_knowledge_disclaimer(raw_reply)
                     and not is_refusal_text(raw_reply)
@@ -935,6 +954,12 @@ async def query_kira_engine(user_query: str, author_name: str, channel_id: int =
                         reviewer_model = getattr(kira_backend, "PREFERRED_FLASH", None) or "qwen/qwen3.8-27b"
                         if reviewer_model == preferred_model:
                             reviewer_model = getattr(kira_backend, "PREFERRED_PRO", None) or "openai/gpt-oss-120b"
+                        _issues_block = ""
+                        if _ver_issues:
+                            _issues_block = (
+                                "\n\n[ข้อผิดพลาดทางเทคนิคที่ตรวจพบจาก AST/Parser ซึ่งต้องแก้ไขให้ถูกต้อง 100%]:\n- "
+                                + "\n- ".join(_ver_issues)
+                            )
                         review_msgs = [
                             kira_backend.SystemMessage(content=(
                                 "คุณคือบรรณาธิการและผู้ตรวจสอบตรรกะอาวุโสของ Kira AI\n"
@@ -947,6 +972,7 @@ async def query_kira_engine(user_query: str, author_name: str, channel_id: int =
                             kira_backend.HumanMessage(content=(
                                 f"คำถามต้นฉบับ:\n{curr_content[:1200]}\n\n"
                                 f"ร่างคำตอบที่ต้องขัดเกลา:\n{clean_discord_reply(raw_reply, user_query)[:3200]}"
+                                f"{_issues_block}"
                             )),
                         ]
                         rev_ok, rev_chunks, _ = await asyncio.wait_for(
@@ -955,6 +981,11 @@ async def query_kira_engine(user_query: str, author_name: str, channel_id: int =
                         )
                         if rev_ok and rev_chunks:
                             rev_raw = "".join(rev_chunks)
+                            if AGENTIC_VERIFIER_AVAILABLE and apply_deterministic_fixes:
+                                try:
+                                    rev_raw, _ = apply_deterministic_fixes(rev_raw)
+                                except Exception:
+                                    pass
                             rev_clean = clean_discord_reply(rev_raw, user_query)
                             if (
                                 rev_clean

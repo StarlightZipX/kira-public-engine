@@ -1860,10 +1860,93 @@ function cleanDeliverableText(text) {
     if (!text) return '';
     return text.replace(/\[THINKING\](.*?)(\[\/THINKING\]|$)/gs, "")
                .replace(/\[THINKING_DONE\]/g, "")
+               .replace(/\[AGENT_STEPS_JSON\][\s\S]*?\[\/AGENT_STEPS_JSON\]/g, "")
+               .replace(/\[AGENT_STEPS_JSON\][\s\S]*$/g, "")
+               .replace(/\[SOURCES_JSON\][\s\S]*?\[\/SOURCES_JSON\]/g, "")
+               .replace(/\[SOURCES_JSON\][\s\S]*$/g, "")
                .replace(/<think>(.*?)<\/think>/gs, "")
                .replace(/\[BOARDROOM_START\]|\[BOARDROOM_DONE\]|\[BOARDROOM_SPEAKER:[^\]]+\]|\[BOARDROOM_DEBATE[^\]]*\]|\[BOARDROOM_CONSENSUS[^\]]*\]/g, "")
                .replace(/\[MCP_ACTION:[^\]]+\]/g, "")
                .trim();
+}
+
+// --- ⚡ Kira Hyper-Agentic Live Step Checklist Parser (Antigravity-Style) ---
+function extractAndRenderAgentSteps(normalizedTxt) {
+    if (!normalizedTxt || !normalizedTxt.includes("[AGENT_STEPS_JSON]")) {
+        return { html: "", cleanedText: normalizedTxt || "" };
+    }
+    const regex = /\[AGENT_STEPS_JSON\]([\s\S]*?)\[\/AGENT_STEPS_JSON\]/g;
+    let match;
+    let latestJson = null;
+    while ((match = regex.exec(normalizedTxt)) !== null) {
+        if (match[1] && match[1].trim()) {
+            latestJson = match[1].trim();
+        }
+    }
+    const cleanedText = normalizedTxt
+        .replace(/\[AGENT_STEPS_JSON\][\s\S]*?\[\/AGENT_STEPS_JSON\]/g, "")
+        .replace(/\[AGENT_STEPS_JSON\][\s\S]*$/g, "")
+        .trim();
+
+    if (!latestJson) {
+        return { html: "", cleanedText };
+    }
+
+    try {
+        const data = JSON.parse(latestJson);
+        const steps = Array.isArray(data.steps) ? data.steps : [];
+        if (steps.length === 0) {
+            return { html: "", cleanedText };
+        }
+        const allDone = steps.every(s => s.status === 'done');
+        const bodyOnly = cleanedText
+            .replace(/\[SOURCES_JSON\][\s\S]*?\[\/SOURCES_JSON\]/g, "")
+            .replace(/\[THINKING\](.*?)(\[\/THINKING\]|$)/gs, "")
+            .replace(/\[THINKING_DONE\]/g, "")
+            .trim();
+        const shouldCollapse = allDone && bodyOnly.length > 40;
+        const badgeText = data.badge || (allDone ? 'Verified' : '');
+        const completedCount = steps.filter(s => s.status === 'done').length;
+
+        const rowsHtml = steps.map(s => {
+            const st = s.status === 'done' ? 'done' : (s.status === 'in_progress' ? 'in_progress' : 'pending');
+            const iconHtml = st === 'done'
+                ? '<span class="agentic-step-icon done"><i class="fa-solid fa-check"></i></span>'
+                : (st === 'in_progress'
+                    ? '<span class="agentic-step-icon active"><span class="agentic-pulse-dot"></span></span>'
+                    : '<span class="agentic-step-icon pending"></span>');
+            const detailHtml = s.detail ? `<span class="agentic-step-detail">${escapeHtml(s.detail)}</span>` : '';
+            return `
+                <div class="agentic-step-row ${st}">
+                    ${iconHtml}
+                    <span class="agentic-step-label">${escapeHtml(s.label || s.id || '')}</span>
+                    ${detailHtml}
+                </div>`;
+        }).join('');
+
+        const badgeHtml = badgeText
+            ? `<span class="agentic-verify-badge ${allDone ? 'verified' : 'running'}">${allDone ? '<i class="fa-solid fa-shield-check"></i> ' : ''}${escapeHtml(badgeText)}</span>`
+            : `<span class="agentic-verify-badge running">${completedCount}/${steps.length}</span>`;
+
+        const html = `
+        <div class="kira-agentic-steps-card ${allDone ? 'done' : 'running'} ${shouldCollapse ? 'collapsed' : ''}">
+            <div class="agentic-steps-header" onclick="this.parentElement.classList.toggle('collapsed')">
+                <div class="agentic-steps-title-group">
+                    <i class="fa-solid fa-bolt agentic-bolt-icon"></i>
+                    <span class="agentic-steps-title">Kira Hyper-Agentic Engine</span>
+                    ${badgeHtml}
+                </div>
+                <span class="agentic-steps-chevron"><i class="fa-solid fa-chevron-down"></i></span>
+            </div>
+            <div class="agentic-steps-body">
+                ${rowsHtml}
+            </div>
+        </div>`;
+
+        return { html, cleanedText };
+    } catch (e) {
+        return { html: "", cleanedText };
+    }
 }
 
 function formatExecutiveDeliverable(text) {
@@ -2174,6 +2257,12 @@ function addMessage(text, isUser, imageBase64 = null) {
                                              .replace(/\[SWARM_EVENT:[^\]]+\]/g, "")
                                              .replace(/\[SWARM_COMPLETE\]/g, "")
                                              .trim();
+            }
+
+            if (normalizedTxt.includes("[AGENT_STEPS_JSON]")) {
+                const parsedAgent = extractAndRenderAgentSteps(normalizedTxt);
+                htmlContent += parsedAgent.html;
+                normalizedTxt = parsedAgent.cleanedText;
             }
 
             if (normalizedTxt.includes("[SOURCES_JSON]")) {
@@ -2519,6 +2608,15 @@ async function sendMessage() {
                 finalMarkdown = normalizedTxt;
             }
 
+            // --- ⚡ Parse Kira Hyper-Agentic Live Steps ([AGENT_STEPS_JSON]) ---
+            let agentStepsHeaderHtml = "";
+            if (normalizedTxt.includes("[AGENT_STEPS_JSON]")) {
+                const parsedAgent = extractAndRenderAgentSteps(normalizedTxt);
+                agentStepsHeaderHtml = parsedAgent.html;
+                normalizedTxt = parsedAgent.cleanedText;
+                finalMarkdown = normalizedTxt;
+            }
+
             // --- 🌐 Parse Perplexity-Style Realtime Sources ([SOURCES_JSON]) ---
             let sourcesHeaderHtml = "";
             if (normalizedTxt.includes("[SOURCES_JSON]")) {
@@ -2550,7 +2648,7 @@ async function sendMessage() {
                 finalMarkdown = normalizedTxt;
             }
 
-            htmlContent += swarmHeaderHtml + sourcesHeaderHtml;
+            htmlContent += agentStepsHeaderHtml + swarmHeaderHtml + sourcesHeaderHtml;
 
             let isDone = false;
             let steps = [];

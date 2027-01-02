@@ -2,11 +2,11 @@
 // Kira AI Progressive Web App - Service Worker (v2.9.7)
 // ====================================================================
 
-const CACHE_NAME = 'kira-ai-cache-v2.9.8-trial30d';
+const CACHE_NAME = 'kira-ai-cache-v2.9.8-agentic';
 const STATIC_ASSETS = [
     '/',
-    '/static/style.css?v=20261115_v298_polish',
-    '/static/script.js?v=20270102_v298_trial30d',
+    '/static/style.css?v=20270102_v298_agentic',
+    '/static/script.js?v=20270102_v298_agentic',
     '/manifest.json',
     '/static/manifest.json',
     '/static/images/kira_logo.png?v=6',
