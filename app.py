@@ -2111,7 +2111,7 @@ def _should_trigger_moa(user_input: str, model_version: str, flavor: str) -> tup
     หมายเหตุ: ไม่ใช่ Mixture-of-Agents (MoA) ที่แท้จริง แต่เป็นสถาปัตยกรรม 2-Phase Draft+Review
     Returns: (is_active: bool, routing_reason: str, hint: str)
     """
-    if model_version not in ["2.7-ultra", "2.7-reasoning", "2.7-pro", "2.6-ultra", "2.6-reasoning", "2.6-pro", "2.1-reasoning", "2.1-pro", "2.0-ultra", "2.0-pro"]:
+    if model_version not in ["2.7-flagship", "flagship", "2.9", "2.7", "2.7-ultra", "2.7-reasoning", "2.7-pro", "2.6-ultra", "2.6-reasoning", "2.6-pro", "2.1-reasoning", "2.1-pro", "2.0-ultra", "2.0-pro"]:
         return False, "fast_model", "โมเดลความเร็วสูง"
 
     clean = user_input.strip().lower()
@@ -2140,7 +2140,7 @@ def _should_trigger_moa(user_input: str, model_version: str, flavor: str) -> tup
     if model_version in ["2.7-ultra", "2.7-reasoning", "2.6-ultra", "2.6-reasoning", "2.1-reasoning", "2.0-ultra"]:
         return True, "ultra_deep_reasoning", "ภารกิจวิเคราะห์เชิงลึก (Multi-Model Consensus & Peer Review)"
         
-    if model_version in ["2.7-pro", "2.6-pro", "2.1-pro", "2.0-pro"]:
+    if model_version in ["2.7-flagship", "flagship", "2.9", "2.7", "2.7-pro", "2.6-pro", "2.1-pro", "2.0-pro"]:
         if flavor == "reasoning":
             return True, "user_forced_reasoning", "โหมดคิดวิเคราะห์ขั้นสูงตามคำขอ (Multi-Agent Review)"
         if has_deep_keyword or len(clean) > 50:
@@ -2149,19 +2149,23 @@ def _should_trigger_moa(user_input: str, model_version: str, flavor: str) -> tup
     return False, "standard_fast_path", "ประมวลผลความเร็วปกติ"
 
 
-def _route_brain(user_input: str = "", model_version: str = "2.6-reasoning", flavor: str = "") -> tuple:
+def _route_brain(user_input: str = "", model_version: str = "2.9-flagship", flavor: str = "") -> tuple:
     """Multi-Brain Router: เลือกสถาปัตยกรรมที่เหมาะสมที่สุดตามโมเดลและคำถาม
     Returns: (model_name, brain_type, description)
     """
     if model_version:
         model_version = model_version.replace("2.9-", "2.7-")
     # If the user passed model_version as first arg for convenience
-    if user_input in BRAIN_PROFILES or user_input in ("2.7-ultra", "2.7-reasoning", "2.7-pro", "2.7-flash", "2.7-vision", "2.6-ultra", "2.6-reasoning", "2.6-pro", "2.6-flash", "2.6-vision", "2.0-vision", "2.0-flash", "2.1-reasoning", "2.1-pro", "2.0-pro", "2.0-ultra"):
-        if model_version in ("2.7-ultra", "2.7-reasoning", "2.6-ultra", "2.6-reasoning", "2.1-reasoning") and not flavor:
+    if user_input in BRAIN_PROFILES or user_input in ("2.7-flagship", "flagship", "2.7-ultra", "2.7-reasoning", "2.7-pro", "2.7-flash", "2.7-vision", "2.6-ultra", "2.6-reasoning", "2.6-pro", "2.6-flash", "2.6-vision", "2.0-vision", "2.0-flash", "2.1-reasoning", "2.1-pro", "2.0-pro", "2.0-ultra"):
+        if model_version in ("2.7-flagship", "flagship", "2.7-ultra", "2.7-reasoning", "2.6-ultra", "2.6-reasoning", "2.1-reasoning") and not flavor:
             model_version = user_input
             user_input = ""
 
     input_lower = user_input.lower() if user_input else ""
+
+    # -1. Unified Single Flagship Core (Kira 2.9 — 120B Strongest Brain)
+    if model_version in ("2.7-flagship", "flagship", "2.9", "2.7"):
+        return PREFERRED_PRO, "flagship", "👑 Kira 2.9 Flagship Core (120B Unified Super-Brain)"
     
     # 0. Vision Multimodal Priority
     if model_version in ("2.7-vision", "2.6-vision", "2.0-vision"):
@@ -3613,7 +3617,7 @@ class ChatRequest(BaseModel):
     message: str
     username: str
     auth_token: Optional[str] = None
-    model_version: str = "1.0"
+    model_version: str = "2.9-flagship"
     image_base64: Optional[str] = None
     file_base64: Optional[str] = None
     file_name: Optional[str] = None
@@ -4826,7 +4830,7 @@ async def get_user_settings(username: str, token: Optional[str] = None, request:
         "custom_about": pref_row[1] if pref_row and pref_row[1] else "",
         "custom_response_style": pref_row[2] if pref_row and pref_row[2] else "",
         "custom_style": pref_row[2] if pref_row and pref_row[2] else "",
-        "default_model": pref_row[3] if pref_row and pref_row[3] else "2.9-reasoning",
+        "default_model": pref_row[3] if pref_row and pref_row[3] else "2.9-flagship",
         "persona": pref_row[4] if pref_row and pref_row[4] else "default",
         "voice": pref_row[5] if pref_row and pref_row[5] else "th-TH-PremwadeeNeural",
         "voice_name": pref_row[5] if pref_row and pref_row[5] else "th-TH-PremwadeeNeural",
@@ -4941,7 +4945,7 @@ def _upsert_user_preferences_fields(
     if final_resp_style == "":
         final_resp_style = None
 
-    final_model = default_model if default_model is not None else (ex[3] or "2.9-reasoning")
+    final_model = default_model if default_model is not None else (ex[3] or "2.9-flagship")
     final_persona = persona if persona is not None else (ex[4] or "default")
     final_voice = v_name if v_name is not None else (ex[5] or "th-TH-PremwadeeNeural")
     final_vrate = v_rate if v_rate is not None else (ex[6] or "+0%")
@@ -9538,8 +9542,8 @@ async def chat_endpoint(req: ChatRequest, request: Request):
         execute_query("INSERT INTO logs (username, session_id, timestamp, role, content) VALUES (?, ?, ?, ?, ?)",
                       (uname, session_id, timestamp, "User", raw_display_input))
     
-    # Trigger Memory & Continuous Living Knowledge Extraction in background for all modern versions
-    if model_version in ["2.7-reasoning", "2.7-ultra", "2.7-pro", "2.7-flash", "2.7-vision", "2.6-reasoning", "2.6-pro", "2.6-flash", "2.6-vision", "2.1-reasoning", "2.1-pro", "2.0-flash", "2.0-vision", "2.0-pro", "2.0-ultra"]:
+    # Trigger Memory & Continuous Living Knowledge Extraction in background on the unified flagship brain
+    if str(model_version or "") != "boardroom":
         asyncio.create_task(_extract_and_save_memory(uname, user_input, model_version))
         asyncio.create_task(asyncio.to_thread(auto_ingest_conversational_knowledge, user_input, uname, None, is_boss_user))
 

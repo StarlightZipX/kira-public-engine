@@ -217,6 +217,38 @@ class TestAgenticOrchestratorSuite(unittest.TestCase):
         unclosed = 'สวัสดีค่ะ[AGENT_STEPS_JSON]{"steps":['
         self.assertEqual(app.sanitize_ai_reply_for_chat(unclosed), "สวัสดีค่ะ")
 
+    def test_7_unified_single_flagship_model_and_inline_subgoals(self):
+        # 1. Unified flagship routing goes directly to PREFERRED_PRO (120B)
+        model_name, brain_type, desc = app._route_brain("ช่วยออกแบบระบบ", "2.9-flagship")
+        self.assertEqual(model_name, app.PREFERRED_PRO)
+        self.assertEqual(brain_type, "flagship")
+        self.assertIn("Flagship", desc)
+
+        # Casual greeting bypasses deep MoA while technical prompt triggers it automatically
+        greet_moa, _, _ = app._should_trigger_moa("สวัสดีค่ะ", "2.9-flagship", "auto")
+        tech_moa, _, _ = app._should_trigger_moa("ช่วยวิเคราะห์สถาปัตยกรรม Redis และ PostgreSQL", "2.9-flagship", "auto")
+        self.assertFalse(greet_moa)
+        self.assertTrue(tech_moa)
+
+        # 2. Inline numbered prompt splits into 2 sub-goals
+        inline_plan = agentic_orchestrator.classify_and_plan_turn(
+            "1. เปรียบเทียบ Redis กับ PostgreSQL 2. เขียนโค้ด Python ฟังก์ชัน add(a, b)",
+            model_version="2.9-flagship",
+        )
+        self.assertEqual(len(inline_plan["sub_goals"]), 2)
+
+        # 3. Main HTML removes selectable model dropdown & retains Boardroom access
+        client = TestClient(app.app)
+        resp = client.get("/")
+        self.assertEqual(resp.status_code, 200)
+        html = resp.text
+        self.assertNotIn('<select id="model-select"', html)
+        self.assertNotIn('<option value="2.9-flash"', html)
+        self.assertNotIn('<select id="setting-default-model"', html)
+        self.assertIn('id="kira-flagship-pill"', html)
+        self.assertIn('id="model-select" value="2.9-flagship"', html)
+        self.assertIn('id="boardroom-info-modal"', html)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

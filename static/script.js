@@ -303,54 +303,32 @@ const isBoss = (name) => {
 };
 
 function normalizeKiraModelSelection(rawVal, selectEl) {
-    let val = String(rawVal || '2.9-reasoning').trim();
-    const mapped = val
-        .replace(/^(1\.[0-9]+|2\.[0-8])-/i, '2.9-')
-        .replace(/^(1\.[0-9]+)$/i, '2.9-reasoning');
-    val = mapped || '2.9-reasoning';
-    if (selectEl && selectEl.options && selectEl.options.length > 0) {
-        const exists = Array.from(selectEl.options).some(opt => opt.value === val);
-        if (!exists) return '2.9-reasoning';
+    const val = String(rawVal || '').trim();
+    if (val === 'boardroom') return 'boardroom';
+    if (selectEl && selectEl.tagName === 'SELECT' && selectEl.options && selectEl.options.length > 0) {
+        const exists = Array.from(selectEl.options).some(opt => opt.value === '2.9-flagship');
+        if (exists) return '2.9-flagship';
     }
-    return val;
+    return '2.9-flagship';
 }
 
 function updateModelUI() {
-    const modelSelect = document.getElementById('model-select');
     const attachBtn = document.getElementById('attach-toggle-btn') || document.querySelector('.attach-btn');
-    if (!modelSelect) return;
-
-    const val = modelSelect.value;
     const subModelContainer = document.getElementById('sub-model-container');
 
-    // Advanced models (all 2.0 series and legacy 1.1, 1.2, 1.3)
-    const isAdvanced = val !== '1.0';
-
-    if (isAdvanced) {
-        document.body.classList.add('glow-1-1');
-        if (attachBtn) {
-            attachBtn.classList.add('unlocked');
-            attachBtn.title = "แนบไฟล์ / รูปภาพ (Kira Multimodal)";
-        }
-    } else {
-        document.body.classList.remove('glow-1-1');
-        if (attachBtn) {
-            attachBtn.classList.remove('unlocked');
-            attachBtn.title = "แนบไฟล์ (รองรับใน 1.1 หรือ 2.0 ขึ้นไป)";
-        }
+    // Unified single flagship brain: Multimodal & advanced features are ALWAYS unlocked
+    document.body.classList.add('glow-1-1');
+    if (attachBtn) {
+        attachBtn.classList.add('unlocked');
+        attachBtn.title = "แนบไฟล์ / รูปภาพ (Kira 2.9 Flagship Multimodal)";
     }
 
-    // Toggle Sub-model UI with Animation for all modern/advanced versions
+    // Legacy Turbo/Reasoning/Studio sub-model bar is retired
     if (subModelContainer) {
-        if (isAdvanced) {
-            subModelContainer.style.maxHeight = '36px';
-            subModelContainer.style.opacity = '1';
-            subModelContainer.style.padding = '4px 20px';
-        } else {
-            subModelContainer.style.maxHeight = '0';
-            subModelContainer.style.opacity = '0';
-            subModelContainer.style.padding = '0 20px';
-        }
+        subModelContainer.style.display = 'none';
+        subModelContainer.style.maxHeight = '0';
+        subModelContainer.style.opacity = '0';
+        subModelContainer.style.padding = '0 20px';
     }
 }
 
@@ -1675,12 +1653,12 @@ function initLiveScreenInspector() {
                 if (imgPreview) imgPreview.src = snapshotDataUrl;
                 if (imgPreviewContainer) imgPreviewContainer.style.display = 'block';
 
-                // Auto-switch to Vision model
+                // Auto-route through unified flagship brain (Auto-Vision activates automatically)
                 const modelSelect = document.getElementById('model-select');
                 if (modelSelect) {
-                    const targetVision = normalizeKiraModelSelection('2.9-vision', modelSelect);
-                    modelSelect.value = targetVision;
-                    localStorage.setItem('kira_model', targetVision);
+                    const targetModel = normalizeKiraModelSelection('2.9-flagship', modelSelect);
+                    modelSelect.value = targetModel;
+                    localStorage.setItem('kira_model', targetModel);
                     updateModelUI();
                 }
 
@@ -1761,12 +1739,12 @@ function initLiveScreenInspector() {
                     if (imgPreview) imgPreview.src = currentImageBase64;
                     if (imgPreviewContainer) imgPreviewContainer.style.display = 'block';
 
-                    // Auto-switch to Vision model
+                    // Auto-route through unified flagship brain (Auto-Vision activates automatically)
                     const modelSelect = document.getElementById('model-select');
                     if (modelSelect) {
-                        const targetVision = normalizeKiraModelSelection('2.9-vision', modelSelect);
-                        modelSelect.value = targetVision;
-                        localStorage.setItem('kira_model', targetVision);
+                        const targetModel = normalizeKiraModelSelection('2.9-flagship', modelSelect);
+                        modelSelect.value = targetModel;
+                        localStorage.setItem('kira_model', targetModel);
                         updateModelUI();
                     }
 
@@ -1925,7 +1903,7 @@ function extractAndRenderAgentSteps(normalizedTxt) {
         }).join('');
 
         const badgeHtml = badgeText
-            ? `<span class="agentic-verify-badge ${allDone ? 'verified' : 'running'}">${allDone ? '<i class="fa-solid fa-shield-check"></i> ' : ''}${escapeHtml(badgeText)}</span>`
+            ? `<span class="agentic-verify-badge ${allDone ? 'verified' : 'running'}">${allDone ? '<i class="fa-solid fa-shield-halved"></i> ' : ''}${escapeHtml(badgeText)}</span>`
             : `<span class="agentic-verify-badge running">${completedCount}/${steps.length}</span>`;
 
         const html = `
@@ -2447,8 +2425,8 @@ async function sendMessage() {
     if (imgInput) imgInput.value = '';
 
     try {
-        const modelVersion = document.getElementById('model-select') ? document.getElementById('model-select').value : "2.9-reasoning";
-        const flavor = document.querySelector('input[name="sub-model-flavor"]:checked') ? document.querySelector('input[name="sub-model-flavor"]:checked').value : "fast";
+        const modelVersion = document.getElementById('model-select') ? (document.getElementById('model-select').value || "2.9-flagship") : "2.9-flagship";
+        const flavor = "auto";
         const persona = document.getElementById('persona-select') ? document.getElementById('persona-select').value : "default";
         const isBoardroomActive = (localStorage.getItem('kira_boardroom_active') === 'true') || (modelVersion === 'boardroom');
 
@@ -2867,19 +2845,16 @@ if (closeInfoModal && infoModal) {
 
 const modelSelect = document.getElementById('model-select');
 if (modelSelect) {
-    const savedModel = localStorage.getItem('kira_model');
-    if (savedModel) {
-        const hasOption = Array.from(modelSelect.options).some(opt => opt.value === savedModel);
-        if (hasOption) {
-            modelSelect.value = savedModel;
-        } else {
-            localStorage.setItem('kira_model', '2.9-reasoning');
-            modelSelect.value = '2.9-reasoning';
-        }
+    if (modelSelect.tagName === 'SELECT' && modelSelect.options) {
+        modelSelect.value = normalizeKiraModelSelection('2.9-flagship', modelSelect);
+    } else {
+        modelSelect.value = (localStorage.getItem('kira_boardroom_active') === 'true') ? 'boardroom' : '2.9-flagship';
     }
+    localStorage.setItem('kira_model', '2.9-flagship');
+    updateModelUI();
 
     modelSelect.addEventListener('change', (e) => {
-        localStorage.setItem('kira_model', e.target.value);
+        localStorage.setItem('kira_model', e.target.value === 'boardroom' ? 'boardroom' : '2.9-flagship');
         updateModelUI();
     });
 }
@@ -5692,11 +5667,11 @@ async function loadSettingsPreferences() {
                 if (styleText) styleText.value = prefs.custom_style || '';
                 
                 const modelSel = document.getElementById('setting-default-model');
-                if (modelSel && prefs.default_model) {
-                    modelSel.value = normalizeKiraModelSelection(prefs.default_model, modelSel);
+                if (modelSel) {
+                    modelSel.value = '2.9-flagship';
                     const mainModelSelect = document.getElementById('model-select');
-                    if (mainModelSelect && !sessionStorage.getItem('user_switched_model')) {
-                        mainModelSelect.value = normalizeKiraModelSelection(prefs.default_model, mainModelSelect);
+                    if (mainModelSelect && localStorage.getItem('kira_boardroom_active') !== 'true') {
+                        mainModelSelect.value = '2.9-flagship';
                         updateModelUI();
                     }
                 }
@@ -7794,7 +7769,7 @@ function toggleBoardroomMode(forceState) {
         playGavelSound();
     } else {
         if (modelSelect && modelSelect.value === 'boardroom') {
-            modelSelect.value = normalizeKiraModelSelection(localStorage.getItem('kira_default_model') || '2.9-reasoning', modelSelect);
+            modelSelect.value = '2.9-flagship';
         }
         if (userInput) {
             userInput.placeholder = 'ถามอะไรก็ได้กับคิระ หรือพิมพ์โจทย์ของคุณ...';
@@ -12960,7 +12935,7 @@ function initLiveVoiceAssistant() {
                 ? currentUser
                 : (localStorage.getItem('kira_username') || 'guest');
             const authToken = localStorage.getItem('kira_auth_token') || '';
-            const modelVersion = document.getElementById('model-select') ? document.getElementById('model-select').value : "2.9-flash";
+            const modelVersion = document.getElementById('model-select') ? (document.getElementById('model-select').value || "2.9-flagship") : "2.9-flagship";
             const persona = document.getElementById('persona-select') ? document.getElementById('persona-select').value : "default";
 
             const res = await fetch('/api/chat', {
@@ -12973,7 +12948,7 @@ function initLiveVoiceAssistant() {
                     message: cleanQuery,
                     username: effectiveUser,
                     auth_token: authToken,
-                    model_version: modelVersion === 'boardroom' ? '2.9-flash' : modelVersion,
+                    model_version: modelVersion === 'boardroom' ? '2.9-flagship' : modelVersion,
                     session_id: currentSessionId,
                     persona: persona,
                     user_mode: currentUserMode || 'general',
@@ -20197,7 +20172,7 @@ window.triggerQuickAction = function(action) {
     } else if (action === 'reasoning') {
         const modelSelect = document.getElementById('model-select');
         if (modelSelect) {
-            modelSelect.value = '2.9-reasoning';
+            modelSelect.value = '2.9-flagship';
             modelSelect.dispatchEvent(new Event('change'));
         }
         const input = document.getElementById('user-input');

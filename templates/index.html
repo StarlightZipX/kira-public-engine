@@ -39,7 +39,7 @@
     <!-- Highlight.js for Code -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/atom-one-dark.min.css">
     <!-- Custom CSS -->
-    <link rel="stylesheet" href="/static/style.css?v=20270102_v298_agentic">
+    <link rel="stylesheet" href="/static/style.css?v=20270102_v298_flagship">
     <!-- PWA Manifest & Mobile Web App Meta -->
     <link rel="manifest" href="/manifest.json">
     <meta name="theme-color" content="#0b0c10">
@@ -486,20 +486,13 @@
                 </div>
 
                 <div class="header-actions zen-actions">
-                    <!-- Model Select -->
-                    <div class="model-select-wrapper">
-                        <select id="model-select" class="model-select" title="เลือกโมเดลประมวลผล Kira AI">
-                            <optgroup label="Kira 2.9 Core Engines">
-                                <option value="2.9-reasoning" selected>Kira 2.9 Reasoning</option>
-                                <option value="2.9-ultra">Kira 2.9 Ultra</option>
-                                <option value="2.9-pro">Kira 2.9 Pro</option>
-                                <option value="2.9-flash">Kira 2.9 Flash</option>
-                                <option value="2.9-vision">Kira 2.9 Vision</option>
-                            </optgroup>
-                            <optgroup label="Executive Simulation">
-                                <option value="boardroom">Kira 2.9 Boardroom</option>
-                            </optgroup>
-                        </select>
+                    <!-- Unified Single Flagship Brain Badge (No Multi-Model Dropdown) -->
+                    <div class="model-select-wrapper flagship-locked-wrapper">
+                        <input type="hidden" id="model-select" value="2.9-flagship">
+                        <div class="kira-flagship-pill" id="kira-flagship-pill" title="Kira 2.9 Flagship Core — สมองกลตัวท็อปหนึ่งเดียว (120B + Deep Reasoning + Auto-Vision + Hyper-Agentic)">
+                            <i class="fa-solid fa-sparkles"></i>
+                            <span>Kira 2.9</span>
+                        </div>
                     </div>
 
                     <!-- Kira Pro Subscription Button -->
@@ -849,7 +842,7 @@
                 </button>
             </div>
 
-            <div id="sub-model-container" class="sub-model-zen-bar" style="max-height: 0; overflow: hidden; opacity: 0; transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);">
+            <div id="sub-model-container" class="sub-model-zen-bar" style="display: none !important; max-height: 0; overflow: hidden; opacity: 0;">
                 <span class="flavor-header-text"><i class="fa-solid fa-microchip"></i> สถาปัตยกรรม:</span>
                 <label class="flavor-label" data-flavor="fast" title="Instant Turbo: ตอบสนองความเร็วสูงพิเศษ (Low-Latency)">
                     <input type="radio" name="sub-model-flavor" value="fast" checked style="display: none;">
@@ -2078,16 +2071,14 @@
                         <div class="settings-group">
                             <div class="settings-row">
                                 <div>
-                                    <strong class="setting-title" data-i18n="settings_default_model_title">โมเดลเริ่มต้นเมื่อเปิดระบบ (Default AI Model)</strong>
-                                    <p class="setting-desc" data-i18n="settings_default_model_desc">เลือกโมเดลที่ต้องการให้ระบบเรียกใช้เป็นค่าเริ่มต้น</p>
+                                    <strong class="setting-title" data-i18n="settings_default_model_title">โมเดลประมวลผลหลัก (Unified Flagship Brain)</strong>
+                                    <p class="setting-desc" data-i18n="settings_default_model_desc">ระบบใช้สมองกลตัวท็อปที่เก่งที่สุดของคิระโดยอัตโนมัติ (คิดวิเคราะห์ลึก + เขียนโค้ด + อ่านภาพในตัวเดียว)</p>
                                 </div>
-                                <select id="setting-default-model" class="settings-select">
-                                    <option value="2.9-reasoning">Kira 2.9 Reasoning (การวิเคราะห์เชิงลึก)</option>
-                                    <option value="2.9-ultra">Kira 2.9 Ultra (งานวิเคราะห์และเอกสารเชิงลึก)</option>
-                                    <option value="2.9-pro">Kira 2.9 Pro (วิศวกรรมโค้ด &amp; สร้างสรรค์)</option>
-                                    <option value="2.9-flash">Kira 2.9 Flash (สนทนาความเร็วสูง)</option>
-                                    <option value="2.9-vision">Kira 2.9 Vision (ประมวลผลและวิเคราะห์ภาพ)</option>
-                                </select>
+                                <input type="hidden" id="setting-default-model" value="2.9-flagship">
+                                <div class="kira-flagship-pill settings-flagship-pill" title="ใช้สมองกลตัวที่เก่งที่สุดของคิระโดยอัตโนมัติในทุกบทสนทนา">
+                                    <i class="fa-solid fa-crown text-amber"></i>
+                                    <span>Kira 2.9 Flagship (อัตโนมัติ)</span>
+                                </div>
                             </div>
                         </div>
 
@@ -2483,20 +2474,20 @@
                         </div>
                         <div class="model-guide-card">
                             <div class="model-badge-col">
-                                <span class="model-tag tag-standard">Kira 2.9 Reasoning</span>
+                                <span class="model-tag tag-standard">Kira 2.9 Flagship Core</span>
                             </div>
                             <div class="model-desc-col">
-                                <strong>การวิเคราะห์ตรรกะและวางแผนเป็นลำดับขั้น</strong>
-                                <p>เหมาะสำหรับโจทย์คณิตศาสตร์ วิทยาศาสตร์ การเปรียบเทียบทางเลือก และสรุปประเด็นสำคัญ</p>
+                                <strong>สมองกลตัวท็อปหนึ่งเดียว ไม่ต้องเสียเวลาเลือกโมเดล</strong>
+                                <p>รวมความสามารถคิดวิเคราะห์เชิงลึก วิศวกรรมโค้ด และอ่านภาพอัตโนมัติ (Auto-Vision) ไว้ในสมอง 120B ตัวเดียว</p>
                             </div>
                         </div>
                         <div class="model-guide-card">
                             <div class="model-badge-col">
-                                <span class="model-tag tag-nextgen">Kira 2.9 Flash</span>
+                                <span class="model-tag tag-nextgen">Hyper-Agentic Engine</span>
                             </div>
                             <div class="model-desc-col">
-                                <strong>การสนทนาทั่วไปที่เน้นความคล่องตัว</strong>
-                                <p>เหมาะสำหรับถาม-ตอบรวดเร็ว แปลภาษา และสรุปความสั้น</p>
+                                <strong>วางแผน ค้นคู่ขนาน และตรวจสอบก่อนส่งมอบ</strong>
+                                <p>แยกงานง่ายให้ตอบไว และงานซับซ้อนจะแตกขั้นตอน ค้นข้อมูลหลายแหล่งพร้อมกัน และตรวจ AST/JSON/Mermaid ให้อัตโนมัติ</p>
                             </div>
                         </div>
                         <div class="model-guide-card">
@@ -2505,16 +2496,16 @@
                             </div>
                             <div class="model-desc-col">
                                 <strong>ห้องประชุม 4 มุมมองผู้บริหาร (CEO, CFO, CPO, CTO)</strong>
-                                <p>เหมาะสำหรับการประเมินกลยุทธ์ ความเสี่ยง และแผนดำเนินงานจากหลายมุมมอง</p>
+                                <p>เปิดใช้ได้จากเมนูเครื่องมือ เหมาะสำหรับการประเมินกลยุทธ์ ความเสี่ยง และแผนดำเนินงานจากหลายมุมมอง</p>
                             </div>
                         </div>
                         <div class="model-guide-card">
                             <div class="model-badge-col">
-                                <span class="model-tag tag-research">Task Matrix</span>
+                                <span class="model-tag tag-research">Study Co-Pilot &amp; Smart Tools</span>
                             </div>
                             <div class="model-desc-col">
-                                <strong>จัดลำดับความสำคัญงานและร่างเอกสารตั้งต้น</strong>
-                                <p>จัดการรายการงานด้วยตาราง 4 ช่อง พร้อมช่วยร่างเอกสารต้นแบบได้ในหน้าเดียว</p>
+                                <strong>ผู้ช่วยเรียน สแกนสลิป ลบพื้นหลัง และผังความคิด</strong>
+                                <p>รวมเครื่องมือทำงานจริงครบในเมนูเครื่องมือ พร้อมคลังความรู้ RAG และการอัปเดตข้อมูลสดต่อเนื่อง</p>
                             </div>
                         </div>
                     </div>
@@ -4862,6 +4853,6 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
     <!-- Chat Script -->
-    <script src="/static/script.js?v=20270102_v298_agentic"></script>
+    <script src="/static/script.js?v=20270102_v298_flagship"></script>
 </body>
 </html>

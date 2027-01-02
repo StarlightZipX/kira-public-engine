@@ -147,8 +147,16 @@ def extract_sub_goals(user_input: str, max_goals: int = 4) -> List[str]:
         return []
 
     goals: List[str] = []
-    # 1. Explicit numbered / bulleted items
+    # 1. Explicit numbered / bulleted items (multiline OR inline on a single line)
     list_matches = [m.strip() for m in _LIST_ITEM_RE.findall(text) if len(m.strip()) >= 6]
+    if len(list_matches) < 2:
+        inline_matches = [
+            m.strip()
+            for m in re.findall(r"(?:^|\s)\d+[\.\)]\s*([^\n]+?)(?=(?:\s+\d+[\.\)]\s)|$)", text)
+            if len(m.strip()) >= 6
+        ]
+        if len(inline_matches) >= 2:
+            list_matches = inline_matches
     if len(list_matches) >= 2:
         for item in list_matches[:max_goals]:
             goals.append(item[:140])
@@ -199,7 +207,7 @@ def classify_and_plan_turn(
     has_weather = any(cue in low for cue in _WEATHER_CUES)
     sub_goals = extract_sub_goals(text, max_goals=4)
     is_multi_part = len(sub_goals) >= 2 or text.count("?") >= 2 or text.count("？") >= 2
-    is_reasoning_tier = any(tag in mv for tag in ("reasoning", "ultra", "pro")) or fl == "reasoning"
+    is_reasoning_tier = any(tag in mv for tag in ("flagship", "reasoning", "ultra", "pro")) or fl == "reasoning"
 
     reasons: List[str] = []
     if has_code:

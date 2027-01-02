@@ -1,11 +1,18 @@
 # 🧠 KIRA AI SYSTEM - CURRENT TASK & LIVING STATE ANCHOR
 
 ## 🚀 สถานะล่าสุด (Active Build: Kira v2.9.8 Production)
-- **Active Version:** `v2.9.8` (`KIRA_SYSTEM_VERSION = "2.9.8"`, SW Cache `kira-ai-cache-v2.9.8-agentic`)
+- **Active Version:** `v2.9.8` (`KIRA_SYSTEM_VERSION = "2.9.8"`, SW Cache `kira-ai-cache-v2.9.8-flagship`)
 - **Production Endpoint:** `https://kira-public-engine.onrender.com` (Auto-Deploy ผ่าน `origin/main`)
 - **กำหนดการ v3.0:** เตรียมปล่อย **Kira v3.0** ช่วง **ปีใหม่** ตามกำหนดการของบอส (คงสาย `v2.9.8` ไว้ในระหว่างนี้)
 
-## ✅ งานระดับจุลภาคที่เพิ่งทำเสร็จสมบูรณ์ (Kira Hyper-Agentic Engine v1.0 — Antigravity Core + Web Living Heart)
+## ✅ งานระดับจุลภาคที่เพิ่งทำเสร็จสมบูรณ์ (รวมโมเดลเหลือสมองกลตัวท็อปหนึ่งเดียว — Kira 2.9 Flagship Core)
+16. **Unified Single Flagship Brain & UI Polish (`app.py`, `core/agentic_orchestrator.py`, `templates/index.html`, `static/script.js`, `static/style.css`, `static/sw.js`, `test_agentic_orchestrator_suite.py`):**
+   - **ถอด dropdown เลือกโมเดลทั้งหมดออก:** แทน `<select id="model-select">` (`Reasoning / Ultra / Pro / Flash / Vision / Boardroom`) ด้วย `<input type="hidden" id="model-select" value="2.9-flagship">` + ป้าย **`Kira 2.9`** เดี่ยวสะอาดตา, ซ่อนแถบ `Turbo / Reasoning / Studio` (`#sub-model-container`), แทน dropdown ใน Settings ด้วยป้าย `Kira 2.9 Flagship (อัตโนมัติ)`, และอัปเดต Onboarding Slide 2 (คง **Virtual Boardroom** ไว้ในเมนู `เครื่องมือ` ตามเดิม)
+   - **Backend Unified Flagship (`2.9-flagship`):** `_route_brain()` และ `ChatRequest` / `user_preferences` ชี้ตรงไปที่ `PREFERRED_PRO` (`openai/gpt-oss-120b` — 120B Unified Super-Brain) พร้อม Auto Multimodal Vision เมื่อแนบภาพ, `_should_trigger_moa()` ตัดสินใจอัตโนมัติระหว่าง Fast Path (ทักทายสั้น) กับ Deep Reasoning (โจทย์ลึก/โค้ด/ยาว), และเปิด background Memory & Living Knowledge trigger สำหรับ `model_version != "boardroom"`
+   - **เก็บงานจุดจุลภาค 2 จุดจากผลทดสอบสดรอบก่อน:** (1) เปลี่ยนไอคอน badge จาก `fa-shield-check` (FA Pro) เป็น `fa-shield-halved` (FA Free) เพื่อให้แสดงรูปโล่สีเขียวครบถ้วน และ (2) เสริม `extract_sub_goals()` ให้แยกข้อแบบ `1. ... 2. ...` บรรทัดเดียวกันได้แม่นยำ พร้อมอัปเกรด SW Cache เป็น `kira-ai-cache-v2.9.8-flagship` (`?v=20270102_v298_flagship`)
+   - **การทดสอบ:** `node --check static/script.js` **ผ่าน**, `test_agentic_orchestrator_suite.py` **7/7**, `test_phase1_modular_suite.py` **5/5**, `test_heart_engine_suite.py` **5/5**, `test_subscription_suite.py` **11/11**, `test_discord_intelligence_suite.py` **ผ่านครบ**, `test_memory_hygiene_suite.py` **4/4**, `test_pwa_pdf_suite.py` **ผ่านครบ**, `test_settings_suite.py` **6/6**
+
+## ✅ งานก่อนหน้าในสาย v2.9.8 (Kira Hyper-Agentic Engine v1.0 — Antigravity Core + Web Living Heart)
 15. **Kira Hyper-Agentic Engine v1.0 (`core/agentic_orchestrator.py`, `app.py`, `discord_bot.py`, `kira_heart_engine.py`, `static/script.js`, `static/style.css`, `templates/index.html`, `static/sw.js`, `test_agentic_orchestrator_suite.py`):**
    - **Adaptive Plan-Execute Triage (`classify_and_plan_turn`):** แยกงานคุยทั่วไป (`fast_direct` < 0.2 ms, ไม่มี step clutter) ออกจากงานซับซ้อน/เขียนโค้ด/เปรียบเทียบ/Multi-URL/มีไฟล์ (`agentic_plan_execute`) พร้อมแตก `sub_goals` อัตโนมัติและส่ง Execution Blueprint
    - **Parallel Evidence & Memory Fan-Out (`asyncio.gather`):** ดึง RAG + Graph Memory + Living Knowledge พร้อมกันคู่ขนาน และรัน Web Search + Multi-URL Scraping (อ่านพร้อมกันสูงสุด **3 URLs!**) + Weather พร้อมกันแทนการรอทีละตัว
